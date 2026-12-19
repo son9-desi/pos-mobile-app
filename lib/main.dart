@@ -2070,7 +2070,7 @@ class _PosHomePageState extends State<PosHomePage> {
     packets.add(enc(textStr));
 
     final feed = _printer.btFeedLines.clamp(1, 8);
-    final tail = List<int>.filled(feed, 0x0A);
+    final tail = List<int>.filled(feed, 0x0A, growable: true);
     if (_printer.autoCut) {
       tail.addAll([0x1D, 0x56, 0x41, 0x03]);
     }
@@ -2316,7 +2316,7 @@ class _PosHomePageState extends State<PosHomePage> {
     }
 
     final feed = _printer.btFeedLines.clamp(1, 8);
-    final tail = List<int>.filled(feed, 0x0A);
+    final tail = List<int>.filled(feed, 0x0A, growable: true);
     if (_printer.autoCut) {
       tail.addAll([0x1D, 0x56, 0x41, 0x03]);
     }
