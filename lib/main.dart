@@ -253,6 +253,15 @@ class PrinterSettings {
   bool showFooter;
   bool autoCut;
   bool openDrawer;
+  // Bluetooth multi-mode & buffer stability settings (v3.9)
+  String btPrintMode; // 'raster_gs_v0' | 'raster_esc_star' | 'text_tis620' | 'text_ascii'
+  int btBandHeight; // 8 | 12 | 16 | 24
+  int btChunkSize; // 64 | 128 | 256 | 512
+  int btChunkDelayMs; // 10 | 25 | 45 | 80
+  int btBandDelayMs; // 20 | 45 | 80 | 120
+  int btDarkness; // 135 | 165 | 195
+  int btRetryCount; // 0..3
+  int btFeedLines; // 2..6
 
   PrinterSettings({
     this.connectionType = 'system',
@@ -278,6 +287,14 @@ class PrinterSettings {
     this.showFooter = true,
     this.autoCut = true,
     this.openDrawer = false,
+    this.btPrintMode = 'raster_gs_v0',
+    this.btBandHeight = 8,
+    this.btChunkSize = 128,
+    this.btChunkDelayMs = 25,
+    this.btBandDelayMs = 45,
+    this.btDarkness = 165,
+    this.btRetryCount = 2,
+    this.btFeedLines = 4,
   });
 
   Map<String, dynamic> toJson() => {
@@ -304,6 +321,14 @@ class PrinterSettings {
         'showFooter': showFooter,
         'autoCut': autoCut,
         'openDrawer': openDrawer,
+        'btPrintMode': btPrintMode,
+        'btBandHeight': btBandHeight,
+        'btChunkSize': btChunkSize,
+        'btChunkDelayMs': btChunkDelayMs,
+        'btBandDelayMs': btBandDelayMs,
+        'btDarkness': btDarkness,
+        'btRetryCount': btRetryCount,
+        'btFeedLines': btFeedLines,
       };
 
   factory PrinterSettings.fromJson(Map<String, dynamic> json) => PrinterSettings(
@@ -330,6 +355,14 @@ class PrinterSettings {
         showFooter: (json['showFooter'] as bool?) ?? true,
         autoCut: (json['autoCut'] as bool?) ?? true,
         openDrawer: (json['openDrawer'] as bool?) ?? false,
+        btPrintMode: (json['btPrintMode'] as String?) ?? 'raster_gs_v0',
+        btBandHeight: (json['btBandHeight'] as num?)?.toInt() ?? 8,
+        btChunkSize: (json['btChunkSize'] as num?)?.toInt() ?? 128,
+        btChunkDelayMs: (json['btChunkDelayMs'] as num?)?.toInt() ?? 25,
+        btBandDelayMs: (json['btBandDelayMs'] as num?)?.toInt() ?? 45,
+        btDarkness: (json['btDarkness'] as num?)?.toInt() ?? 165,
+        btRetryCount: (json['btRetryCount'] as num?)?.toInt() ?? 2,
+        btFeedLines: (json['btFeedLines'] as num?)?.toInt() ?? 4,
       );
 }
 
@@ -1867,28 +1900,196 @@ class _PosHomePageState extends State<PosHomePage> {
     return builder.toBytes();
   }
 
-  Future<void> _writeBtBytesChunked(List<int> bytes) async {
-    const int chunkSize = 512;
+  Future<bool> _writeBtBytesChunked(List<int> bytes, {String label = ''}) async {
+    final int chunkSize = _printer.btChunkSize.clamp(32, 512);
+    final int chunkDelay = _printer.btChunkDelayMs.clamp(5, 200);
+    final int maxRetries = _printer.btRetryCount.clamp(0, 5);
+
     for (int i = 0; i < bytes.length; i += chunkSize) {
-      final end = (i + chunkSize < bytes.length) ? i + chunkSize : bytes.length;
-      final chunk = bytes.sublist(i, end);
-      await PrintBluetoothThermal.writeBytes(chunk);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final int end = (i + chunkSize < bytes.length) ? i + chunkSize : bytes.length;
+      final List<int> chunk = bytes.sublist(i, end);
+
+      bool sent = false;
+      for (int attempt = 0; attempt <= maxRetries; attempt++) {
+        sent = await PrintBluetoothThermal.writeBytes(chunk);
+        if (sent) break;
+        // Backoff before retrying so tiny thermal printer buffer can drain
+        await Future<void>.delayed(Duration(milliseconds: 80 + attempt * 70));
+      }
+      if (!sent) {
+        final modeLabel = _btModeShortLabel(_printer.btPrintMode);
+        throw Exception(
+          'ส่งข้อมูลขาดกลางคัน ($modeLabel • ${label.isNotEmpty ? '$label • ' : ''}$end/${bytes.length} B) '
+          'ลองลดขนาดชุดข้อมูล (64B) หรือเปลี่ยนโหมดเป็น ESC * / TIS-620',
+        );
+      }
+      if (end < bytes.length && chunkDelay > 0) {
+        await Future<void>.delayed(Duration(milliseconds: chunkDelay));
+      }
+    }
+    return true;
+  }
+
+  String _btModeShortLabel(String mode) {
+    switch (mode) {
+      case 'raster_esc_star':
+        return 'ESC *';
+      case 'text_tis620':
+        return 'TIS-620';
+      case 'text_ascii':
+        return 'ASCII';
+      default:
+        return 'GS v 0';
     }
   }
 
-  Future<List<List<int>>> _renderReceiptToEscPosBands(SaleOrder order) async {
+  List<int> _encodeTis620(String text) {
+    final out = <int>[];
+    for (final rune in text.runes) {
+      if (rune >= 0x20 && rune <= 0x7E) {
+        out.add(rune);
+      } else if (rune == 0x0A || rune == 0x0D) {
+        out.add(rune);
+      } else if (rune >= 0x0E01 && rune <= 0x0E5B) {
+        out.add(rune - 0x0D60);
+      } else if (rune == 0x0E3F) {
+        out.add(0xDF); // Thai Baht symbol
+      } else {
+        out.add(0x20);
+      }
+    }
+    return out;
+  }
+
+  String _toSafeAscii(String text) {
+    final buf = StringBuffer();
+    for (final rune in text.runes) {
+      if (rune >= 0x20 && rune <= 0x7E) {
+        buf.writeCharCode(rune);
+      } else if (rune == 0x0A) {
+        buf.write('
+');
+      } else {
+        buf.write('');
+      }
+    }
+    final cleaned = buf.toString().trim();
+    return cleaned.isEmpty ? '-' : cleaned;
+  }
+
+  List<List<int>> _buildTextReceiptPackets(SaleOrder order, {required bool useTis620}) {
+    final int cols = _printer.paperWidth == 80 ? 48 : 32;
+    final String sep = '-' * cols;
+    final packets = <List<int>>[];
+
+    List<int> enc(String s) => useTis620 ? _encodeTis620(s) : utf8.encode(_toSafeAscii(s));
+
+    String twoCol(String left, String right) {
+      final l = useTis620 ? left : _toSafeAscii(left);
+      final r = useTis620 ? right : _toSafeAscii(right);
+      final space = cols - l.length - r.length;
+      if (space >= 1) return '$l${' ' * space}$r
+';
+      final maxL = (cols - r.length - 1).clamp(4, cols);
+      return '${l.substring(0, l.length < maxL ? l.length : maxL)} $r
+';
+    }
+
+    // Init + optional drawer + Thai code page
+    final init = <int>[0x1B, 0x40];
+    if (_printer.openDrawer) {
+      init.addAll([0x1B, 0x70, 0x00, 0x19, 0xFA]);
+    }
+    if (useTis620) {
+      // Select Thai TIS-620 code page (standard Epson/Xprinter/Thai ESC/POS)
+      init.addAll([0x1B, 0x74, 0x15]);
+    }
+    packets.add(init);
+
+    final sb = StringBuffer();
+    if (_printer.showStoreInfo) {
+      final name = useTis620 ? _printer.storeName : _toSafeAscii(_printer.storeName);
+      sb.writeln(name);
+      if (_printer.storeAddress.isNotEmpty) {
+        sb.writeln(useTis620 ? _printer.storeAddress : _toSafeAscii(_printer.storeAddress));
+      }
+      if (_printer.storePhone.isNotEmpty) {
+        sb.writeln(useTis620 ? 'โทร: ${_printer.storePhone}' : 'Tel: ${_toSafeAscii(_printer.storePhone)}');
+      }
+      if (_printer.taxId.isNotEmpty) {
+        sb.writeln(useTis620 ? 'เลขผู้เสียภาษี: ${_printer.taxId}' : 'Tax ID: ${_toSafeAscii(_printer.taxId)}');
+      }
+      sb.writeln(sep);
+    }
+
+    if (_printer.showOrderId) {
+      sb.writeln(useTis620 ? 'บิล: ${order.id}' : 'Order: ${order.id}');
+    }
+    if (_printer.showDateTime) {
+      sb.writeln(useTis620 ? 'วันที่: ${formatDateTime(order.createdAt)}' : 'Date: ${formatDateTime(order.createdAt)}');
+    }
+    sb.writeln(sep);
+
+    for (final it in order.items) {
+      final itemLabel = useTis620 ? '${it.name} x${it.qty}' : 'Item x${it.qty}';
+      sb.write(twoCol(itemLabel, formatBaht(it.price * it.qty)));
+      if (_printer.showToppings && it.toppings.isNotEmpty) {
+        sb.writeln(useTis620 ? '  + ${it.toppings.join(', ')}' : '  + ${_toSafeAscii(it.toppings.join(', '))}');
+      }
+      if (_printer.showItemNote && it.note.isNotEmpty) {
+        sb.writeln(useTis620 ? '  * ${it.note}' : '  * ${_toSafeAscii(it.note)}');
+      }
+    }
+
+    sb.writeln(sep);
+    sb.write(twoCol(useTis620 ? 'รวม' : 'Subtotal', formatBaht(order.subtotal)));
+    if (order.discount > 0) {
+      sb.write(twoCol(useTis620 ? 'ส่วนลด' : 'Discount', '-${formatBaht(order.discount)}'));
+    }
+    sb.write(twoCol(useTis620 ? 'ยอดสุทธิ' : 'TOTAL', formatBaht(order.total)));
+
+    if (_printer.showPaymentDetail) {
+      sb.writeln(
+        useTis620
+            ? (order.paymentMethod == 'cash' ? 'ชำระโดย: เงินสด' : 'ชำระโดย: พร้อมเพย์ / โอน')
+            : (order.paymentMethod == 'cash' ? 'Pay: CASH' : 'Pay: TRANSFER'),
+      );
+      if (order.paymentMethod == 'cash' && _printer.showCashChange) {
+        sb.write(
+          twoCol(
+            useTis620 ? 'รับ ${formatBaht(order.cashReceived)}' : 'Cash ${formatBaht(order.cashReceived)}',
+            useTis620 ? 'ทอน ${formatBaht(order.change)}' : 'Change ${formatBaht(order.change)}',
+          ),
+        );
+      }
+    }
+
+    if (_printer.showFooter && _printer.footerText.isNotEmpty) {
+      sb.writeln(sep);
+      sb.writeln(useTis620 ? _printer.footerText : _toSafeAscii(_printer.footerText));
+    }
+
+    final textStr = sb.toString();
+    packets.add(enc(textStr));
+
+    final feed = _printer.btFeedLines.clamp(1, 8);
+    final tail = List<int>.filled(feed, 0x0A);
+    if (_printer.autoCut) {
+      tail.addAll([0x1D, 0x56, 0x41, 0x03]);
+    }
+    packets.add(tail);
+    return packets;
+  }
+
+  Future<({Uint8List rgba, int widthPx, int heightPx})> _renderReceiptRgba(SaleOrder order) async {
     final int widthPx = _printer.paperWidth == 80 ? 576 : 384;
-    final int bytesPerRow = widthPx ~/ 8; // 72 for 80mm, 48 for 58mm
     final double padX = 10.0;
     final double contentW = widthPx - (padX * 2);
     final double baseFs = (_printer.fontSize * (_printer.paperWidth == 80 ? 2.15 : 1.9)).clamp(18.0, 32.0);
 
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
-    // White background placeholder (we paint real height after measuring)
     double y = 12;
-
     final drawOps = <void Function(ui.Canvas)>[];
 
     void addText(
@@ -2023,10 +2224,9 @@ class _PosHomePageState extends State<PosHomePage> {
       addText(_printer.footerText, size: baseFs - 1, align: ui.TextAlign.center);
     }
 
-    y += 16;
+    y += 14;
     final int totalH = y.ceil();
 
-    // Paint white background + all text/divider operations
     canvas.drawRect(
       Rect.fromLTWH(0, 0, widthPx.toDouble(), totalH.toDouble()),
       Paint()..color = const Color(0xFFFFFFFF),
@@ -2041,45 +2241,85 @@ class _PosHomePageState extends State<PosHomePage> {
     if (byteData == null) {
       throw Exception('แปลงภาพใบเสร็จไม่สำเร็จ');
     }
-    final Uint8List rgba = byteData.buffer.asUint8List();
+    return (rgba: byteData.buffer.asUint8List(), widthPx: widthPx, heightPx: totalH);
+  }
+
+  Future<List<List<int>>> _renderReceiptToEscPosBands(SaleOrder order) async {
+    final rendered = await _renderReceiptRgba(order);
+    final rgba = rendered.rgba;
+    final widthPx = rendered.widthPx;
+    final totalH = rendered.heightPx;
+    final int bytesPerRow = widthPx ~/ 8;
+    final int threshold = _printer.btDarkness.clamp(100, 220);
+
+    bool isBlack(int x, int yy) {
+      if (yy >= totalH || x >= widthPx) return false;
+      final int idx = (yy * widthPx + x) * 4;
+      final int lum = ((rgba[idx] * 299) + (rgba[idx + 1] * 587) + (rgba[idx + 2] * 114)) ~/ 1000;
+      return lum < threshold;
+    }
 
     final List<List<int>> packets = [];
-    // Init printer
-    packets.add([0x1B, 0x40]);
+    final init = <int>[0x1B, 0x40];
     if (_printer.openDrawer) {
-      packets.add([0x1B, 0x70, 0x00, 0x19, 0xFA]);
+      init.addAll([0x1B, 0x70, 0x00, 0x19, 0xFA]);
     }
+    packets.add(init);
 
-    // Encode in 24-row GS v 0 bands (tiny, safe for every 58mm/80mm printer!)
-    const int bandHeight = 24;
-    for (int yStart = 0; yStart < totalH; yStart += bandHeight) {
-      final int rows = (yStart + bandHeight <= totalH) ? bandHeight : (totalH - yStart);
-      final band = BytesBuilder();
-      band.add([
-        0x1D, 0x76, 0x30, 0x00,
-        bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF,
-        rows & 0xFF, (rows >> 8) & 0xFF,
-      ]);
-      for (int dy = 0; dy < rows; dy++) {
-        final int yy = yStart + dy;
-        for (int bx = 0; bx < bytesPerRow; bx++) {
-          int b = 0;
-          for (int bit = 0; bit < 8; bit++) {
-            final int x = bx * 8 + bit;
-            final int idx = (yy * widthPx + x) * 4;
-            final int lum = ((rgba[idx] * 299) + (rgba[idx + 1] * 587) + (rgba[idx + 2] * 114)) ~/ 1000;
-            if (lum < 180) {
-              b |= (1 << (7 - bit));
+    if (_printer.btPrintMode == 'raster_esc_star') {
+      // ESC * 33 (24-dot double-density bit-image) - universally supported on legacy/budget printers
+      packets.add([0x1B, 0x33, 24]); // Set line spacing to 24 dots
+      for (int yStart = 0; yStart < totalH; yStart += 24) {
+        final slice = BytesBuilder();
+        slice.add([
+          0x1B, 0x2A, 33,
+          widthPx & 0xFF, (widthPx >> 8) & 0xFF,
+        ]);
+        for (int x = 0; x < widthPx; x++) {
+          for (int k = 0; k < 3; k++) {
+            int b = 0;
+            for (int bit = 0; bit < 8; bit++) {
+              final int yy = yStart + k * 8 + bit;
+              if (isBlack(x, yy)) {
+                b |= (1 << (7 - bit));
+              }
             }
+            slice.addByte(b);
           }
-          band.addByte(b);
         }
+        slice.addByte(0x0A);
+        packets.add(slice.toBytes());
       }
-      packets.add(band.toBytes());
+      packets.add([0x1B, 0x32]); // Restore default line spacing
+    } else {
+      // GS v 0 raster sliced into configurable tiny bands (default 8 rows = 392 bytes for 58mm!)
+      final int bandHeight = _printer.btBandHeight.clamp(4, 24);
+      for (int yStart = 0; yStart < totalH; yStart += bandHeight) {
+        final int rows = (yStart + bandHeight <= totalH) ? bandHeight : (totalH - yStart);
+        final band = BytesBuilder();
+        band.add([
+          0x1D, 0x76, 0x30, 0x00,
+          bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF,
+          rows & 0xFF, (rows >> 8) & 0xFF,
+        ]);
+        for (int dy = 0; dy < rows; dy++) {
+          final int yy = yStart + dy;
+          for (int bx = 0; bx < bytesPerRow; bx++) {
+            int b = 0;
+            for (int bit = 0; bit < 8; bit++) {
+              if (isBlack(bx * 8 + bit, yy)) {
+                b |= (1 << (7 - bit));
+              }
+            }
+            band.addByte(b);
+          }
+        }
+        packets.add(band.toBytes());
+      }
     }
 
-    // Feed & optional cut
-    final tail = <int>[0x0A, 0x0A, 0x0A, 0x0A];
+    final feed = _printer.btFeedLines.clamp(1, 8);
+    final tail = List<int>.filled(feed, 0x0A);
     if (_printer.autoCut) {
       tail.addAll([0x1D, 0x56, 0x41, 0x03]);
     }
@@ -2101,14 +2341,25 @@ class _PosHomePageState extends State<PosHomePage> {
       throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์บลูทูธ กรุณาเลือกเครื่องพิมพ์ในแท็บ "พิมพ์"');
     }
 
-    final packets = await _renderReceiptToEscPosBands(order);
+    final List<List<int>> packets;
+    if (_printer.btPrintMode == 'text_tis620') {
+      packets = _buildTextReceiptPackets(order, useTis620: true);
+    } else if (_printer.btPrintMode == 'text_ascii') {
+      packets = _buildTextReceiptPackets(order, useTis620: false);
+    } else {
+      packets = await _renderReceiptToEscPosBands(order);
+    }
+
+    final int bandDelay = _printer.btBandDelayMs.clamp(5, 300);
     for (int copy = 0; copy < _printer.copies.clamp(1, 5); copy++) {
-      for (final pkt in packets) {
-        final ok = await PrintBluetoothThermal.writeBytes(pkt);
-        if (!ok) {
-          throw Exception('ส่งข้อมูลไปยังเครื่องพิมพ์ขาดกลางคัน');
+      for (int i = 0; i < packets.length; i++) {
+        await _writeBtBytesChunked(packets[i], label: 'แถบ ${i + 1}/${packets.length}');
+        if (i + 1 < packets.length && bandDelay > 0) {
+          await Future<void>.delayed(Duration(milliseconds: bandDelay));
         }
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+      }
+      if (copy + 1 < _printer.copies.clamp(1, 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
       }
     }
   }
@@ -2878,6 +3129,215 @@ class _PosHomePageState extends State<PosHomePage> {
                             );
                           }),
                         ],
+                        const SizedBox(height: 10),
+                        const Divider(height: 1),
+                        const SizedBox(height: 10),
+                        const Text('โหมดการพิมพ์บลูทูธ', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            ChoiceChip(
+                              label: const Text('ภาพคม GS v 0'),
+                              selected: _printer.btPrintMode == 'raster_gs_v0',
+                              onSelected: (_) => update(() => _printer.btPrintMode = 'raster_gs_v0'),
+                            ),
+                            ChoiceChip(
+                              label: const Text('ภาพเก่า ESC *'),
+                              selected: _printer.btPrintMode == 'raster_esc_star',
+                              onSelected: (_) => update(() => _printer.btPrintMode = 'raster_esc_star'),
+                            ),
+                            ChoiceChip(
+                              label: const Text('ข้อความ TIS-620'),
+                              selected: _printer.btPrintMode == 'text_tis620',
+                              onSelected: (_) => update(() => _printer.btPrintMode = 'text_tis620'),
+                            ),
+                            ChoiceChip(
+                              label: const Text('อังกฤษ ASCII'),
+                              selected: _printer.btPrintMode == 'text_ascii',
+                              onSelected: (_) => update(() => _printer.btPrintMode = 'text_ascii'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        const Text('สูตรตั้งค่าด่วน (แก้ปัญหาพิมพ์นิดนึงแล้วหยุด)', style: TextStyle(fontSize: 12, color: Colors.black54)),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            ActionChip(
+                              label: const Text('ทั่วไป (เสถียร)'),
+                              onPressed: () => update(() {
+                                _printer.btPrintMode = 'raster_gs_v0';
+                                _printer.btBandHeight = 8;
+                                _printer.btChunkSize = 128;
+                                _printer.btChunkDelayMs = 25;
+                                _printer.btBandDelayMs = 45;
+                                _printer.btRetryCount = 2;
+                              }),
+                            ),
+                            ActionChip(
+                              label: const Text('เครื่องเล็ก (ชัวร์สุด)'),
+                              onPressed: () => update(() {
+                                _printer.btPrintMode = 'raster_esc_star';
+                                _printer.btBandHeight = 8;
+                                _printer.btChunkSize = 64;
+                                _printer.btChunkDelayMs = 40;
+                                _printer.btBandDelayMs = 80;
+                                _printer.btRetryCount = 3;
+                              }),
+                            ),
+                            ActionChip(
+                              label: const Text('ข้อความเร็ว'),
+                              onPressed: () => update(() {
+                                _printer.btPrintMode = 'text_tis620';
+                                _printer.btChunkSize = 128;
+                                _printer.btChunkDelayMs = 15;
+                                _printer.btBandDelayMs = 20;
+                                _printer.btRetryCount = 2;
+                              }),
+                            ),
+                            ActionChip(
+                              label: const Text('เครื่องเร็ว 80mm'),
+                              onPressed: () => update(() {
+                                _printer.btPrintMode = 'raster_gs_v0';
+                                _printer.btBandHeight = 24;
+                                _printer.btChunkSize = 256;
+                                _printer.btChunkDelayMs = 10;
+                                _printer.btBandDelayMs = 20;
+                                _printer.btRetryCount = 1;
+                              }),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          title: const Text('ปรับแต่งขั้นสูง (ขนาดชุดข้อมูล / ดีเลย์ / ความเข้ม)', style: TextStyle(fontSize: 13)),
+                          children: [
+                            if (_printer.btPrintMode == 'raster_gs_v0')
+                              Row(
+                                children: [
+                                  const Text('สูงต่อแถบ: ', style: TextStyle(fontSize: 12)),
+                                  Expanded(
+                                    child: Wrap(
+                                      spacing: 4,
+                                      children: [8, 12, 16, 24]
+                                          .map((v) => ChoiceChip(
+                                                label: Text('${v}px', style: const TextStyle(fontSize: 11)),
+                                                visualDensity: VisualDensity.compact,
+                                                selected: _printer.btBandHeight == v,
+                                                onSelected: (_) => update(() => _printer.btBandHeight = v),
+                                              ))
+                                          .toList(),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            Row(
+                              children: [
+                                const Text('ส่งครั้งละ: ', style: TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 4,
+                                    children: [64, 128, 256, 512]
+                                        .map((v) => ChoiceChip(
+                                              label: Text('${v}B', style: const TextStyle(fontSize: 11)),
+                                              visualDensity: VisualDensity.compact,
+                                              selected: _printer.btChunkSize == v,
+                                              onSelected: (_) => update(() => _printer.btChunkSize = v),
+                                            ))
+                                        .toList(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                Text('หน่วงระหว่างชุด: ${_printer.btChunkDelayMs} ms', style: const TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Slider(
+                                    min: 10,
+                                    max: 100,
+                                    divisions: 9,
+                                    value: _printer.btChunkDelayMs.toDouble().clamp(10, 100),
+                                    onChanged: (v) => update(() => _printer.btChunkDelayMs = v.round()),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                Text('หน่วงระหว่างแถบ: ${_printer.btBandDelayMs} ms', style: const TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Slider(
+                                    min: 20,
+                                    max: 160,
+                                    divisions: 14,
+                                    value: _printer.btBandDelayMs.toDouble().clamp(20, 160),
+                                    onChanged: (v) => update(() => _printer.btBandDelayMs = v.round()),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                const Text('ความเข้มหมึก: ', style: TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 4,
+                                    children: [(135, 'อ่อน'), (165, 'ปกติ'), (195, 'เข้ม')]
+                                        .map((e) => ChoiceChip(
+                                              label: Text(e.$2, style: const TextStyle(fontSize: 11)),
+                                              visualDensity: VisualDensity.compact,
+                                              selected: _printer.btDarkness == e.$1,
+                                              onSelected: (_) => update(() => _printer.btDarkness = e.$1),
+                                            ))
+                                        .toList(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                const Text('ลองซ้ำเมื่อสะดุด: ', style: TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 4,
+                                    children: [0, 1, 2, 3]
+                                        .map((v) => ChoiceChip(
+                                              label: Text('$v ครั้ง', style: const TextStyle(fontSize: 11)),
+                                              visualDensity: VisualDensity.compact,
+                                              selected: _printer.btRetryCount == v,
+                                              onSelected: (_) => update(() => _printer.btRetryCount = v),
+                                            ))
+                                        .toList(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                const Text('เลื่อนกระดาษท้ายบิล: ', style: TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 4,
+                                    children: [2, 3, 4, 6]
+                                        .map((v) => ChoiceChip(
+                                              label: Text('$v บรรทัด', style: const TextStyle(fontSize: 11)),
+                                              visualDensity: VisualDensity.compact,
+                                              selected: _printer.btFeedLines == v,
+                                              onSelected: (_) => update(() => _printer.btFeedLines = v),
+                                            ))
+                                        .toList(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
@@ -3014,8 +3474,8 @@ class _PosHomePageState extends State<PosHomePage> {
               SwitchListTile(title: const Text('แสดงวิธีชำระเงิน'), value: _printer.showPaymentDetail, onChanged: (v) => update(() => _printer.showPaymentDetail = v)),
               SwitchListTile(title: const Text('แสดงเงินรับและเงินทอน'), value: _printer.showCashChange, onChanged: (v) => update(() => _printer.showCashChange = v)),
               SwitchListTile(title: const Text('แสดงข้อความท้ายบิล'), value: _printer.showFooter, onChanged: (v) => update(() => _printer.showFooter = v)),
-              SwitchListTile(title: const Text('ตัดกระดาษอัตโนมัติ (Wi-Fi/LAN)'), value: _printer.autoCut, onChanged: (v) => update(() => _printer.autoCut = v)),
-              SwitchListTile(title: const Text('เด้งลิ้นชักเก็บเงินอัตโนมัติ (Wi-Fi/LAN)'), value: _printer.openDrawer, onChanged: (v) => update(() => _printer.openDrawer = v)),
+              SwitchListTile(title: const Text('ตัดกระดาษอัตโนมัติ (ESC/POS)'), value: _printer.autoCut, onChanged: (v) => update(() => _printer.autoCut = v)),
+              SwitchListTile(title: const Text('เด้งลิ้นชักเก็บเงินอัตโนมัติ (ESC/POS)'), value: _printer.openDrawer, onChanged: (v) => update(() => _printer.openDrawer = v)),
             ],
           ),
         ),
