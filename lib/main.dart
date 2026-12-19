@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
@@ -1592,21 +1593,62 @@ class _PosHomePageState extends State<PosHomePage> {
     );
   }
 
+  Future<bool> _ensureBluetoothPermission() async {
+    if (!Platform.isAndroid) return true;
+    final statuses = await [
+      Permission.bluetoothConnect,
+      Permission.bluetoothScan,
+    ].request();
+
+    final connect = statuses[Permission.bluetoothConnect];
+    final scan = statuses[Permission.bluetoothScan];
+
+    // On Android 12+ (API 31+), bluetoothConnect is required.
+    // On older Android, these may return granted automatically.
+    final ok = (connect == null || connect.isGranted || connect.isLimited) &&
+        (scan == null || scan.isGranted || scan.isLimited);
+
+    if (ok) return true;
+
+    final permanentlyDenied =
+        (connect?.isPermanentlyDenied ?? false) || (scan?.isPermanentlyDenied ?? false);
+
+    if (mounted) {
+      if (permanentlyDenied) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('กรุณาเปิดสิทธิ์ "อุปกรณ์ใกล้เคียง (Nearby devices)" ในตั้งค่าแอป'),
+            action: SnackBarAction(
+              label: 'เปิดตั้งค่า',
+              onPressed: () => openAppSettings(),
+            ),
+          ),
+        );
+      } else {
+        _toast('กรุณากดอนุญาตสิทธิ์ "อุปกรณ์ใกล้เคียง" เพื่อเชื่อมต่อเครื่องพิมพ์บลูทูธ');
+      }
+    }
+    return false;
+  }
+
   Future<void> _loadPairedBtPrinters() async {
     setState(() => _btBusy = true);
     try {
+      final hasPerm = await _ensureBluetoothPermission();
+      if (!hasPerm) return;
+
       final enabled = await PrintBluetoothThermal.bluetoothEnabled;
-      if (!enabled) {
-        _toast('กรุณาเปิดบลูทูธบนมือถือก่อนครับ');
-        return;
-      }
       final list = await PrintBluetoothThermal.pairedBluetooths;
       final status = await PrintBluetoothThermal.connectionStatus;
+
       setState(() {
         _btDevices = list;
         _btConnected = status;
       });
-      if (list.isEmpty) {
+
+      if (!enabled && list.isEmpty) {
+        _toast('กรุณาเปิดบลูทูธ และตรวจสอบว่าได้จับคู่เครื่องพิมพ์แล้ว');
+      } else if (list.isEmpty) {
         _toast('ไม่พบเครื่องพิมพ์บลูทูธที่จับคู่ไว้ (กรุณา Pair ในตั้งค่ามือถือก่อน)');
       }
     } catch (e) {
@@ -1619,6 +1661,8 @@ class _PosHomePageState extends State<PosHomePage> {
   Future<void> _connectBtPrinter(BluetoothInfo device) async {
     setState(() => _btBusy = true);
     try {
+      final hasPerm = await _ensureBluetoothPermission();
+      if (!hasPerm) return;
       final ok = await PrintBluetoothThermal.connect(macPrinterAddress: device.macAdress);
       setState(() {
         _btConnected = ok;
@@ -1788,6 +1832,10 @@ class _PosHomePageState extends State<PosHomePage> {
   }
 
   Future<void> _printBluetoothEscPos(SaleOrder order) async {
+    final hasPerm = await _ensureBluetoothPermission();
+    if (!hasPerm) {
+      throw Exception('ยังไม่ได้รับสิทธิ์บลูทูธ (อุปกรณ์ใกล้เคียง)');
+    }
     bool connected = await PrintBluetoothThermal.connectionStatus;
     if (!connected && _printer.bluetoothMac.isNotEmpty) {
       connected = await PrintBluetoothThermal.connect(macPrinterAddress: _printer.bluetoothMac);
