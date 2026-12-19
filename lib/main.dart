@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -1876,6 +1877,216 @@ class _PosHomePageState extends State<PosHomePage> {
     }
   }
 
+  Future<List<List<int>>> _renderReceiptToEscPosBands(SaleOrder order) async {
+    final int widthPx = _printer.paperWidth == 80 ? 576 : 384;
+    final int bytesPerRow = widthPx ~/ 8; // 72 for 80mm, 48 for 58mm
+    final double padX = 10.0;
+    final double contentW = widthPx - (padX * 2);
+    final double baseFs = (_printer.fontSize * (_printer.paperWidth == 80 ? 2.15 : 1.9)).clamp(18.0, 32.0);
+
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    // White background placeholder (we paint real height after measuring)
+    double y = 12;
+
+    final drawOps = <void Function(ui.Canvas)>[];
+
+    void addText(
+      String text, {
+      double? size,
+      bool bold = false,
+      ui.TextAlign align = ui.TextAlign.left,
+    }) {
+      final tp = TextPainter(
+        text: TextSpan(
+          text: text,
+          style: TextStyle(
+            color: const Color(0xFF000000),
+            fontSize: size ?? baseFs,
+            fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+            height: 1.25,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+        textAlign: align,
+      )..layout(minWidth: contentW, maxWidth: contentW);
+      final double drawY = y;
+      drawOps.add((c) => tp.paint(c, Offset(padX, drawY)));
+      y += tp.height + 3;
+    }
+
+    void addRow(String left, String right, {double? size, bool bold = false}) {
+      final double fs = size ?? baseFs;
+      final rightTp = TextPainter(
+        text: TextSpan(
+          text: right,
+          style: TextStyle(
+            color: const Color(0xFF000000),
+            fontSize: fs,
+            fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+            height: 1.25,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+        textAlign: ui.TextAlign.right,
+      )..layout(maxWidth: contentW * 0.45);
+
+      final leftMaxW = (contentW - rightTp.width - 8).clamp(40.0, contentW);
+      final leftTp = TextPainter(
+        text: TextSpan(
+          text: left,
+          style: TextStyle(
+            color: const Color(0xFF000000),
+            fontSize: fs,
+            fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+            height: 1.25,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+        textAlign: ui.TextAlign.left,
+      )..layout(maxWidth: leftMaxW);
+
+      final double drawY = y;
+      drawOps.add((c) {
+        leftTp.paint(c, Offset(padX, drawY));
+        rightTp.paint(c, Offset(widthPx - padX - rightTp.width, drawY));
+      });
+      y += (leftTp.height > rightTp.height ? leftTp.height : rightTp.height) + 4;
+    }
+
+    void addDivider() {
+      y += 4;
+      final double drawY = y;
+      drawOps.add((c) {
+        final p = Paint()
+          ..color = const Color(0xFF000000)
+          ..strokeWidth = 1.6;
+        for (double x = padX; x < widthPx - padX; x += 10) {
+          c.drawLine(Offset(x, drawY), Offset((x + 6).clamp(0, widthPx - padX), drawY), p);
+        }
+      });
+      y += 8;
+    }
+
+    if (_printer.showStoreInfo) {
+      addText(_printer.storeName, size: baseFs + 6, bold: true, align: ui.TextAlign.center);
+      if (_printer.storeAddress.isNotEmpty) {
+        addText(_printer.storeAddress, size: baseFs - 2, align: ui.TextAlign.center);
+      }
+      if (_printer.storePhone.isNotEmpty) {
+        addText('โทร: ${_printer.storePhone}', size: baseFs - 2, align: ui.TextAlign.center);
+      }
+      if (_printer.taxId.isNotEmpty) {
+        addText('เลขผู้เสียภาษี: ${_printer.taxId}', size: baseFs - 2, align: ui.TextAlign.center);
+      }
+      addDivider();
+    }
+
+    if (_printer.showOrderId) addText('บิล: ${order.id}', bold: true);
+    if (_printer.showDateTime) addText('วันที่: ${formatDateTime(order.createdAt)}', size: baseFs - 2);
+    addDivider();
+
+    for (final it in order.items) {
+      addRow('${it.name} x${it.qty}', formatBaht(it.price * it.qty));
+      if (_printer.showToppings && it.toppings.isNotEmpty) {
+        addText('  + ${it.toppings.join(', ')}', size: baseFs - 2);
+      }
+      if (_printer.showItemNote && it.note.isNotEmpty) {
+        addText('  * ${it.note}', size: baseFs - 2);
+      }
+    }
+
+    addDivider();
+    addRow('รวม', formatBaht(order.subtotal));
+    if (order.discount > 0) {
+      addRow('ส่วนลด', '-${formatBaht(order.discount)}');
+    }
+    addRow('ยอดสุทธิ', formatBaht(order.total), size: baseFs + 4, bold: true);
+
+    if (_printer.showPaymentDetail) {
+      y += 3;
+      addText(
+        order.paymentMethod == 'cash' ? 'ชำระโดย: เงินสด' : 'ชำระโดย: พร้อมเพย์ / โอน',
+        size: baseFs - 1,
+      );
+      if (order.paymentMethod == 'cash' && _printer.showCashChange) {
+        addRow(
+          'รับ ${formatBaht(order.cashReceived)}',
+          'ทอน ${formatBaht(order.change)}',
+          size: baseFs - 1,
+        );
+      }
+    }
+
+    if (_printer.showFooter && _printer.footerText.isNotEmpty) {
+      addDivider();
+      addText(_printer.footerText, size: baseFs - 1, align: ui.TextAlign.center);
+    }
+
+    y += 16;
+    final int totalH = y.ceil();
+
+    // Paint white background + all text/divider operations
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, widthPx.toDouble(), totalH.toDouble()),
+      Paint()..color = const Color(0xFFFFFFFF),
+    );
+    for (final op in drawOps) {
+      op(canvas);
+    }
+
+    final ui.Picture picture = recorder.endRecording();
+    final ui.Image img = await picture.toImage(widthPx, totalH);
+    final ByteData? byteData = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+    if (byteData == null) {
+      throw Exception('แปลงภาพใบเสร็จไม่สำเร็จ');
+    }
+    final Uint8List rgba = byteData.buffer.asUint8List();
+
+    final List<List<int>> packets = [];
+    // Init printer
+    packets.add([0x1B, 0x40]);
+    if (_printer.openDrawer) {
+      packets.add([0x1B, 0x70, 0x00, 0x19, 0xFA]);
+    }
+
+    // Encode in 24-row GS v 0 bands (tiny, safe for every 58mm/80mm printer!)
+    const int bandHeight = 24;
+    for (int yStart = 0; yStart < totalH; yStart += bandHeight) {
+      final int rows = (yStart + bandHeight <= totalH) ? bandHeight : (totalH - yStart);
+      final band = BytesBuilder();
+      band.add([
+        0x1D, 0x76, 0x30, 0x00,
+        bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF,
+        rows & 0xFF, (rows >> 8) & 0xFF,
+      ]);
+      for (int dy = 0; dy < rows; dy++) {
+        final int yy = yStart + dy;
+        for (int bx = 0; bx < bytesPerRow; bx++) {
+          int b = 0;
+          for (int bit = 0; bit < 8; bit++) {
+            final int x = bx * 8 + bit;
+            final int idx = (yy * widthPx + x) * 4;
+            final int lum = ((rgba[idx] * 299) + (rgba[idx + 1] * 587) + (rgba[idx + 2] * 114)) ~/ 1000;
+            if (lum < 180) {
+              b |= (1 << (7 - bit));
+            }
+          }
+          band.addByte(b);
+        }
+      }
+      packets.add(band.toBytes());
+    }
+
+    // Feed & optional cut
+    final tail = <int>[0x0A, 0x0A, 0x0A, 0x0A];
+    if (_printer.autoCut) {
+      tail.addAll([0x1D, 0x56, 0x41, 0x03]);
+    }
+    packets.add(tail);
+    return packets;
+  }
+
   Future<void> _printBluetoothEscPos(SaleOrder order) async {
     final hasPerm = await _ensureBluetoothPermission();
     if (!hasPerm) {
@@ -1890,10 +2101,15 @@ class _PosHomePageState extends State<PosHomePage> {
       throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์บลูทูธ กรุณาเลือกเครื่องพิมพ์ในแท็บ "พิมพ์"');
     }
 
-    final pdfBytes = await _buildReceiptPdfBytes(order);
-    final escBytes = await _pdfBytesToEscPosRaster(pdfBytes);
-    for (int i = 0; i < _printer.copies.clamp(1, 5); i++) {
-      await _writeBtBytesChunked(escBytes);
+    final packets = await _renderReceiptToEscPosBands(order);
+    for (int copy = 0; copy < _printer.copies.clamp(1, 5); copy++) {
+      for (final pkt in packets) {
+        final ok = await PrintBluetoothThermal.writeBytes(pkt);
+        if (!ok) {
+          throw Exception('ส่งข้อมูลไปยังเครื่องพิมพ์ขาดกลางคัน');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      }
     }
   }
 
