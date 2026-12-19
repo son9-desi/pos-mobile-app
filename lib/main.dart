@@ -1,7 +1,13 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -38,6 +44,30 @@ class PosMobileApp extends StatelessWidget {
   }
 }
 
+class ToppingOption {
+  final String id;
+  final String name;
+  final double price;
+
+  ToppingOption({
+    required this.id,
+    required this.name,
+    required this.price,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'price': price,
+      };
+
+  factory ToppingOption.fromJson(Map<String, dynamic> json) => ToppingOption(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        price: (json['price'] as num).toDouble(),
+      );
+}
+
 class Product {
   final String id;
   final String name;
@@ -46,6 +76,7 @@ class Product {
   final double cost;
   int stock;
   final String emoji;
+  final String imageBase64;
 
   Product({
     required this.id,
@@ -55,6 +86,7 @@ class Product {
     required this.cost,
     required this.stock,
     required this.emoji,
+    this.imageBase64 = '',
   });
 
   Map<String, dynamic> toJson() => {
@@ -65,6 +97,7 @@ class Product {
         'cost': cost,
         'stock': stock,
         'emoji': emoji,
+        'imageBase64': imageBase64,
       };
 
   factory Product.fromJson(Map<String, dynamic> json) => Product(
@@ -75,16 +108,28 @@ class Product {
         cost: (json['cost'] as num).toDouble(),
         stock: (json['stock'] as num).toInt(),
         emoji: (json['emoji'] as String?) ?? '🛍️',
+        imageBase64: (json['imageBase64'] as String?) ?? '',
       );
 }
 
 class CartItem {
+  final String lineId;
   final Product product;
   int qty;
+  final List<ToppingOption> toppings;
+  final String note;
 
-  CartItem({required this.product, this.qty = 1});
+  CartItem({
+    required this.lineId,
+    required this.product,
+    this.qty = 1,
+    this.toppings = const [],
+    this.note = '',
+  });
 
-  double get subtotal => product.price * qty;
+  double get toppingPrice => toppings.fold(0.0, (s, t) => s + t.price);
+  double get unitPrice => product.price + toppingPrice;
+  double get subtotal => unitPrice * qty;
   double get totalCost => product.cost * qty;
 }
 
@@ -93,12 +138,16 @@ class SaleItem {
   final int qty;
   final double price;
   final double cost;
+  final List<String> toppings;
+  final String note;
 
   SaleItem({
     required this.name,
     required this.qty,
     required this.price,
     required this.cost,
+    this.toppings = const [],
+    this.note = '',
   });
 
   Map<String, dynamic> toJson() => {
@@ -106,6 +155,8 @@ class SaleItem {
         'qty': qty,
         'price': price,
         'cost': cost,
+        'toppings': toppings,
+        'note': note,
       };
 
   factory SaleItem.fromJson(Map<String, dynamic> json) => SaleItem(
@@ -113,6 +164,8 @@ class SaleItem {
         qty: (json['qty'] as num).toInt(),
         price: (json['price'] as num).toDouble(),
         cost: (json['cost'] as num).toDouble(),
+        toppings: ((json['toppings'] as List<dynamic>?) ?? []).map((e) => e.toString()).toList(),
+        note: (json['note'] as String?) ?? '',
       );
 }
 
@@ -170,6 +223,102 @@ class SaleOrder {
       );
 }
 
+class PrinterSettings {
+  String connectionType; // 'system' | 'network'
+  String printerIp;
+  int printerPort;
+  int paperWidth; // 58 | 80
+  String storeName;
+  String storeAddress;
+  String storePhone;
+  String taxId;
+  String footerText;
+  int copies;
+  double fontSize;
+  bool showStoreInfo;
+  bool showOrderId;
+  bool showDateTime;
+  bool showToppings;
+  bool showItemNote;
+  bool showPaymentDetail;
+  bool showCashChange;
+  bool showFooter;
+  bool autoCut;
+  bool openDrawer;
+
+  PrinterSettings({
+    this.connectionType = 'system',
+    this.printerIp = '192.168.1.100',
+    this.printerPort = 9100,
+    this.paperWidth = 58,
+    this.storeName = 'ThaiPOS Cafe',
+    this.storeAddress = '',
+    this.storePhone = '',
+    this.taxId = '',
+    this.footerText = 'ขอบคุณที่ใช้บริการครับ',
+    this.copies = 1,
+    this.fontSize = 11,
+    this.showStoreInfo = true,
+    this.showOrderId = true,
+    this.showDateTime = true,
+    this.showToppings = true,
+    this.showItemNote = true,
+    this.showPaymentDetail = true,
+    this.showCashChange = true,
+    this.showFooter = true,
+    this.autoCut = true,
+    this.openDrawer = false,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'connectionType': connectionType,
+        'printerIp': printerIp,
+        'printerPort': printerPort,
+        'paperWidth': paperWidth,
+        'storeName': storeName,
+        'storeAddress': storeAddress,
+        'storePhone': storePhone,
+        'taxId': taxId,
+        'footerText': footerText,
+        'copies': copies,
+        'fontSize': fontSize,
+        'showStoreInfo': showStoreInfo,
+        'showOrderId': showOrderId,
+        'showDateTime': showDateTime,
+        'showToppings': showToppings,
+        'showItemNote': showItemNote,
+        'showPaymentDetail': showPaymentDetail,
+        'showCashChange': showCashChange,
+        'showFooter': showFooter,
+        'autoCut': autoCut,
+        'openDrawer': openDrawer,
+      };
+
+  factory PrinterSettings.fromJson(Map<String, dynamic> json) => PrinterSettings(
+        connectionType: (json['connectionType'] as String?) ?? 'system',
+        printerIp: (json['printerIp'] as String?) ?? '192.168.1.100',
+        printerPort: (json['printerPort'] as num?)?.toInt() ?? 9100,
+        paperWidth: (json['paperWidth'] as num?)?.toInt() ?? 58,
+        storeName: (json['storeName'] as String?) ?? 'ThaiPOS Cafe',
+        storeAddress: (json['storeAddress'] as String?) ?? '',
+        storePhone: (json['storePhone'] as String?) ?? '',
+        taxId: (json['taxId'] as String?) ?? '',
+        footerText: (json['footerText'] as String?) ?? 'ขอบคุณที่ใช้บริการครับ',
+        copies: (json['copies'] as num?)?.toInt() ?? 1,
+        fontSize: (json['fontSize'] as num?)?.toDouble() ?? 11,
+        showStoreInfo: (json['showStoreInfo'] as bool?) ?? true,
+        showOrderId: (json['showOrderId'] as bool?) ?? true,
+        showDateTime: (json['showDateTime'] as bool?) ?? true,
+        showToppings: (json['showToppings'] as bool?) ?? true,
+        showItemNote: (json['showItemNote'] as bool?) ?? true,
+        showPaymentDetail: (json['showPaymentDetail'] as bool?) ?? true,
+        showCashChange: (json['showCashChange'] as bool?) ?? true,
+        showFooter: (json['showFooter'] as bool?) ?? true,
+        autoCut: (json['autoCut'] as bool?) ?? true,
+        openDrawer: (json['openDrawer'] as bool?) ?? false,
+      );
+}
+
 String formatBaht(double amount) {
   final bool isInt = amount == amount.roundToDouble();
   final String fixed = isInt ? amount.toInt().toString() : amount.toStringAsFixed(2);
@@ -217,6 +366,40 @@ bool _isNewerVersion(String remoteTag, String localVersion) {
   return false;
 }
 
+Widget buildProductImage(Product p, {double size = 48, double radius = 12}) {
+  if (p.imageBase64.isNotEmpty) {
+    try {
+      final bytes = base64Decode(p.imageBase64);
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: Image.memory(
+          bytes,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => _emojiBox(p.emoji, size, radius),
+        ),
+      );
+    } catch (_) {
+      return _emojiBox(p.emoji, size, radius);
+    }
+  }
+  return _emojiBox(p.emoji, size, radius);
+}
+
+Widget _emojiBox(String emoji, double size, double radius) {
+  return Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(
+      color: const Color(0xFFF1F5F9),
+      borderRadius: BorderRadius.circular(radius),
+    ),
+    alignment: Alignment.center,
+    child: Text(emoji, style: TextStyle(fontSize: size * 0.52)),
+  );
+}
+
 class PosHomePage extends StatefulWidget {
   const PosHomePage({super.key});
 
@@ -227,6 +410,10 @@ class PosHomePage extends StatefulWidget {
 class _PosHomePageState extends State<PosHomePage> {
   static const String _productsKey = 'pos_products_v1';
   static const String _ordersKey = 'pos_orders_v1';
+  static const String _toppingsKey = 'pos_toppings_v1';
+  static const String _printerKey = 'pos_printer_v1';
+
+  final ImagePicker _picker = ImagePicker();
 
   int _selectedTab = 0;
   String _selectedCategory = 'ทั้งหมด';
@@ -234,10 +421,13 @@ class _PosHomePageState extends State<PosHomePage> {
   double _discount = 0;
   String _appVersion = '-';
   bool _checkingUpdate = false;
+  bool _printing = false;
 
   List<Product> _products = [];
+  List<ToppingOption> _toppings = [];
   List<CartItem> _cart = [];
   List<SaleOrder> _orders = [];
+  PrinterSettings _printer = PrinterSettings();
   bool _loading = true;
 
   @override
@@ -245,6 +435,79 @@ class _PosHomePageState extends State<PosHomePage> {
     super.initState();
     _loadData();
     _initVersionAndCheckUpdate();
+  }
+
+  List<Product> _defaultProducts() => [
+        Product(id: 'p1', name: 'อเมริกาโน่เย็น', category: 'เครื่องดื่ม', price: 55, cost: 20, stock: 50, emoji: '☕'),
+        Product(id: 'p2', name: 'ลาเต้เย็น', category: 'เครื่องดื่ม', price: 65, cost: 25, stock: 45, emoji: '🧋'),
+        Product(id: 'p3', name: 'ชาเขียวเย็น', category: 'เครื่องดื่ม', price: 60, cost: 22, stock: 40, emoji: '🍵'),
+        Product(id: 'p4', name: 'ชาไทยเย็น', category: 'เครื่องดื่ม', price: 50, cost: 18, stock: 60, emoji: '🧡'),
+        Product(id: 'p5', name: 'ครัวซองต์เนยสด', category: 'เบเกอรี่', price: 65, cost: 28, stock: 20, emoji: '🥐'),
+        Product(id: 'p6', name: 'เค้กช็อกโกแลต', category: 'เบเกอรี่', price: 85, cost: 35, stock: 15, emoji: '🍰'),
+        Product(id: 'p7', name: 'แซนด์วิชแฮมชีส', category: 'อาหาร', price: 59, cost: 26, stock: 25, emoji: '🥪'),
+        Product(id: 'p8', name: 'น้ำเปล่า', category: 'เครื่องดื่ม', price: 15, cost: 6, stock: 100, emoji: '💧'),
+      ];
+
+  List<ToppingOption> _defaultToppings() => [
+        ToppingOption(id: 't1', name: 'ไข่มุก', price: 10),
+        ToppingOption(id: 't2', name: 'วิปครีม', price: 15),
+        ToppingOption(id: 't3', name: 'ช็อตกาแฟเพิ่ม', price: 15),
+        ToppingOption(id: 't4', name: 'เจลลี่บราวน์ชูการ์', price: 10),
+        ToppingOption(id: 't5', name: 'เปลี่ยนเป็นนมโอ๊ต', price: 20),
+      ];
+
+  Future<void> _loadData() async {
+    final prefs = await SharedPreferences.getInstance();
+    final prodRaw = prefs.getString(_productsKey);
+    final orderRaw = prefs.getString(_ordersKey);
+    final toppingRaw = prefs.getString(_toppingsKey);
+    final printerRaw = prefs.getString(_printerKey);
+
+    setState(() {
+      if (prodRaw != null) {
+        final decoded = jsonDecode(prodRaw) as List<dynamic>;
+        _products = decoded.map((e) => Product.fromJson(e as Map<String, dynamic>)).toList();
+      } else {
+        _products = _defaultProducts();
+      }
+
+      if (toppingRaw != null) {
+        final decoded = jsonDecode(toppingRaw) as List<dynamic>;
+        _toppings = decoded.map((e) => ToppingOption.fromJson(e as Map<String, dynamic>)).toList();
+      } else {
+        _toppings = _defaultToppings();
+      }
+
+      if (orderRaw != null) {
+        final decoded = jsonDecode(orderRaw) as List<dynamic>;
+        _orders = decoded.map((e) => SaleOrder.fromJson(e as Map<String, dynamic>)).toList();
+      }
+
+      if (printerRaw != null) {
+        _printer = PrinterSettings.fromJson(jsonDecode(printerRaw) as Map<String, dynamic>);
+      }
+      _loading = false;
+    });
+  }
+
+  Future<void> _saveProducts() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_productsKey, jsonEncode(_products.map((e) => e.toJson()).toList()));
+  }
+
+  Future<void> _saveToppings() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_toppingsKey, jsonEncode(_toppings.map((e) => e.toJson()).toList()));
+  }
+
+  Future<void> _saveOrders() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_ordersKey, jsonEncode(_orders.map((e) => e.toJson()).toList()));
+  }
+
+  Future<void> _savePrinter() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_printerKey, jsonEncode(_printer.toJson()));
   }
 
   Future<void> _initVersionAndCheckUpdate() async {
@@ -264,9 +527,9 @@ class _PosHomePageState extends State<PosHomePage> {
     try {
       final info = await PackageInfo.fromPlatform();
       final uri = Uri.parse('https://api.github.com/repos/$kGithubRepo/releases/latest');
-      final res = await http.get(uri, headers: {'Accept': 'application/vnd.github+json'}).timeout(
-        const Duration(seconds: 10),
-      );
+      final res = await http
+          .get(uri, headers: {'Accept': 'application/vnd.github+json'})
+          .timeout(const Duration(seconds: 10));
 
       if (!mounted) return;
 
@@ -296,24 +559,23 @@ class _PosHomePageState extends State<PosHomePage> {
             downloadUrl: downloadUrl,
           );
         } else if (!silent) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('แอปเป็นเวอร์ชันล่าสุดแล้ว (v${info.version})')),
-          );
+          _toast('แอปเป็นเวอร์ชันล่าสุดแล้ว (v${info.version})');
         }
       } else if (!silent) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('ยังไม่พบ Release ใหม่บน GitHub')),
-        );
+        _toast('ยังไม่พบ Release ใหม่บน GitHub');
       }
     } catch (_) {
       if (!silent && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('ไม่สามารถตรวจสอบอัปเดตได้ กรุณาตรวจสอบอินเทอร์เน็ต')),
-        );
+        _toast('ไม่สามารถตรวจสอบอัปเดตได้ กรุณาตรวจสอบอินเทอร์เน็ต');
       }
     } finally {
       if (mounted) setState(() => _checkingUpdate = false);
     }
+  }
+
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
   void _showUpdateDialog({
@@ -356,8 +618,7 @@ class _PosHomePageState extends State<PosHomePage> {
           FilledButton.icon(
             onPressed: () async {
               Navigator.pop(ctx);
-              final target = Uri.parse(downloadUrl);
-              await launchUrl(target, mode: LaunchMode.externalApplication);
+              await launchUrl(Uri.parse(downloadUrl), mode: LaunchMode.externalApplication);
             },
             icon: const Icon(Icons.download),
             label: const Text('ดาวน์โหลด APK'),
@@ -365,48 +626,6 @@ class _PosHomePageState extends State<PosHomePage> {
         ],
       ),
     );
-  }
-
-  List<Product> _defaultProducts() => [
-        Product(id: 'p1', name: 'อเมริกาโน่เย็น', category: 'เครื่องดื่ม', price: 55, cost: 20, stock: 50, emoji: '☕'),
-        Product(id: 'p2', name: 'ลาเต้เย็น', category: 'เครื่องดื่ม', price: 65, cost: 25, stock: 45, emoji: '🧋'),
-        Product(id: 'p3', name: 'ชาเขียวเย็น', category: 'เครื่องดื่ม', price: 60, cost: 22, stock: 40, emoji: '🍵'),
-        Product(id: 'p4', name: 'ชาไทยเย็น', category: 'เครื่องดื่ม', price: 50, cost: 18, stock: 60, emoji: '🧡'),
-        Product(id: 'p5', name: 'ครัวซองต์เนยสด', category: 'เบเกอรี่', price: 65, cost: 28, stock: 20, emoji: '🥐'),
-        Product(id: 'p6', name: 'เค้กช็อกโกแลต', category: 'เบเกอรี่', price: 85, cost: 35, stock: 15, emoji: '🍰'),
-        Product(id: 'p7', name: 'แซนด์วิชแฮมชีส', category: 'อาหาร', price: 59, cost: 26, stock: 25, emoji: '🥪'),
-        Product(id: 'p8', name: 'น้ำเปล่า', category: 'เครื่องดื่ม', price: 15, cost: 6, stock: 100, emoji: '💧'),
-      ];
-
-  Future<void> _loadData() async {
-    final prefs = await SharedPreferences.getInstance();
-    final prodRaw = prefs.getString(_productsKey);
-    final orderRaw = prefs.getString(_ordersKey);
-
-    setState(() {
-      if (prodRaw != null) {
-        final decoded = jsonDecode(prodRaw) as List<dynamic>;
-        _products = decoded.map((e) => Product.fromJson(e as Map<String, dynamic>)).toList();
-      } else {
-        _products = _defaultProducts();
-      }
-
-      if (orderRaw != null) {
-        final decoded = jsonDecode(orderRaw) as List<dynamic>;
-        _orders = decoded.map((e) => SaleOrder.fromJson(e as Map<String, dynamic>)).toList();
-      }
-      _loading = false;
-    });
-  }
-
-  Future<void> _saveProducts() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_productsKey, jsonEncode(_products.map((e) => e.toJson()).toList()));
-  }
-
-  Future<void> _saveOrders() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_ordersKey, jsonEncode(_orders.map((e) => e.toJson()).toList()));
   }
 
   List<String> get _categories {
@@ -431,43 +650,57 @@ class _PosHomePageState extends State<PosHomePage> {
   double get _cartSubtotal => _cart.fold(0.0, (sum, item) => sum + item.subtotal);
   double get _cartTotal => (_cartSubtotal - _discount).clamp(0, double.infinity);
 
-  void _addToCart(Product product) {
+  void _addCartLine({
+    required Product product,
+    required List<ToppingOption> toppings,
+    required String note,
+    required int qty,
+  }) {
+    final sortedIds = toppings.map((t) => t.id).toList()..sort();
+    final key = '${product.id}|${sortedIds.join(',')}|${note.trim()}';
     setState(() {
-      final idx = _cart.indexWhere((c) => c.product.id == product.id);
+      final idx = _cart.indexWhere((c) => c.lineId == key);
       if (idx >= 0) {
-        _cart[idx].qty++;
+        _cart[idx].qty += qty;
       } else {
-        _cart.add(CartItem(product: product));
+        _cart.add(CartItem(
+          lineId: key,
+          product: product,
+          qty: qty,
+          toppings: List<ToppingOption>.from(toppings),
+          note: note.trim(),
+        ));
       }
     });
   }
 
-  void _updateCartQty(String productId, int delta) {
+  void _updateCartQty(String lineId, int delta) {
     setState(() {
-      final idx = _cart.indexWhere((c) => c.product.id == productId);
+      final idx = _cart.indexWhere((c) => c.lineId == lineId);
       if (idx < 0) return;
       _cart[idx].qty += delta;
-      if (_cart[idx].qty <= 0) {
-        _cart.removeAt(idx);
-      }
+      if (_cart[idx].qty <= 0) _cart.removeAt(idx);
       if (_cart.isEmpty) _discount = 0;
     });
   }
 
-  void _showCartSheet() {
+  // ===== Customize Product (Toppings + Note + Qty) =====
+  void _showProductCustomizeSheet(Product product) {
+    final selected = <String>{};
+    final noteCtrl = TextEditingController();
+    int qty = 1;
+    final quickNotes = ['หวานน้อย', 'หวาน 0%', 'หวานปกติ', 'แยกน้ำแข็ง', 'ไม่ใส่น้ำแข็ง', 'ใส่ถุงแยก'];
+
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (sheetCtx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
-            void refresh(VoidCallback fn) {
-              setState(fn);
-              setSheetState(() {});
-            }
+            final chosenToppings = _toppings.where((t) => selected.contains(t.id)).toList();
+            final unitPrice = product.price + chosenToppings.fold(0.0, (s, t) => s + t.price);
+            final totalLine = unitPrice * qty;
 
             return SafeArea(
               child: Padding(
@@ -477,123 +710,133 @@ class _PosHomePageState extends State<PosHomePage> {
                   top: 16,
                   bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'ตะกร้าสินค้า ($_cartCount ชิ้น)',
-                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                        ),
-                        if (_cart.isNotEmpty)
-                          TextButton(
-                            onPressed: () {
-                              refresh(() {
-                                _cart.clear();
-                                _discount = 0;
-                              });
-                              Navigator.pop(sheetCtx);
-                            },
-                            child: const Text('ล้างตะกร้า', style: TextStyle(color: Colors.red)),
-                          ),
-                      ],
-                    ),
-                    const Divider(),
-                    if (_cart.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 32),
-                        child: Center(child: Text('ยังไม่มีสินค้าในตะกร้า')),
-                      )
-                    else
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 280),
-                        child: ListView.builder(
-                          shrinkWrap: true,
-                          itemCount: _cart.length,
-                          itemBuilder: (_, i) {
-                            final item = _cart[i];
-                            return ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              leading: Text(item.product.emoji, style: const TextStyle(fontSize: 26)),
-                              title: Text(item.product.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                              subtitle: Text(formatBaht(item.product.price)),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    icon: const Icon(Icons.remove_circle_outline),
-                                    onPressed: () => refresh(() => _updateCartQty(item.product.id, -1)),
-                                  ),
-                                  Text('${item.qty}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                                  IconButton(
-                                    icon: const Icon(Icons.add_circle_outline),
-                                    onPressed: () => refresh(() => _updateCartQty(item.product.id, 1)),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    if (_cart.isNotEmpty) ...[
-                      const Divider(),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('ส่วนลด (บาท)'),
-                          SizedBox(
-                            width: 110,
-                            child: TextFormField(
-                              initialValue: _discount > 0 ? _discount.toStringAsFixed(0) : '',
-                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              textAlign: TextAlign.right,
-                              decoration: const InputDecoration(
-                                hintText: '0',
-                                isDense: true,
-                                border: OutlineInputBorder(),
-                              ),
-                              onChanged: (v) {
-                                final parsed = double.tryParse(v) ?? 0;
-                                refresh(() => _discount = parsed.clamp(0, _cartSubtotal));
+                          buildProductImage(product, size: 64, radius: 14),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(product.name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                                Text(
+                                  '${product.category} • ราคาเริ่มต้น ${formatBaht(product.price)}',
+                                  style: const TextStyle(fontSize: 12, color: Colors.black54),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.pop(sheetCtx),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ],
+                      ),
+                      const Divider(height: 20),
+                      if (_toppings.isNotEmpty) ...[
+                        const Text('เลือกท็อปปิ้ง (เพิ่มได้หลายอย่าง)', style: TextStyle(fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: _toppings.map((t) {
+                            final isOn = selected.contains(t.id);
+                            return FilterChip(
+                              label: Text('${t.name} (+${formatBaht(t.price)})'),
+                              selected: isOn,
+                              onSelected: (v) {
+                                setSheetState(() {
+                                  if (v) {
+                                    selected.add(t.id);
+                                  } else {
+                                    selected.remove(t.id);
+                                  }
+                                });
                               },
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('ยอดรวมสุทธิ', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-                          Text(
-                            formatBaht(_cartTotal),
-                            style: const TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF059669),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF059669),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 14),
+                            );
+                          }).toList(),
                         ),
-                        onPressed: () {
-                          Navigator.pop(sheetCtx);
-                          _showPaymentDialog();
-                        },
-                        icon: const Icon(Icons.payments_outlined),
-                        label: const Text('ชำระเงิน', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 14),
+                      ],
+                      const Text('หมายเหตุเมนู', style: TextStyle(fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: quickNotes.map((n) {
+                          return ActionChip(
+                            label: Text(n, style: const TextStyle(fontSize: 12)),
+                            onPressed: () {
+                              final current = noteCtrl.text.trim();
+                              if (current.isEmpty) {
+                                noteCtrl.text = n;
+                              } else if (!current.contains(n)) {
+                                noteCtrl.text = '$current, $n';
+                              }
+                            },
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: noteCtrl,
+                        decoration: const InputDecoration(
+                          hintText: 'เช่น หวานน้อย, ไม่ใส่ผัก, แยกน้ำซุป...',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Container(
+                            decoration: BoxDecoration(
+                              border: Border.all(color: const Color(0xFFCBD5E1)),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.remove),
+                                  onPressed: qty > 1 ? () => setSheetState(() => qty--) : null,
+                                ),
+                                Text('$qty', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                                IconButton(
+                                  icon: const Icon(Icons.add),
+                                  onPressed: () => setSheetState(() => qty++),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF059669),
+                                padding: const EdgeInsets.symmetric(vertical: 14),
+                              ),
+                              onPressed: () {
+                                _addCartLine(
+                                  product: product,
+                                  toppings: chosenToppings,
+                                  note: noteCtrl.text,
+                                  qty: qty,
+                                );
+                                Navigator.pop(sheetCtx);
+                              },
+                              icon: const Icon(Icons.add_shopping_cart),
+                              label: Text('เพิ่มลงตะกร้า ${formatBaht(totalLine)}'),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
-                  ],
+                  ),
                 ),
               ),
             );
@@ -603,122 +846,358 @@ class _PosHomePageState extends State<PosHomePage> {
     );
   }
 
-  void _showPaymentDialog() {
+  // ===== Cashier Screen with Built-in Numeric Keypad =====
+  void _openCashierSheet() {
     String method = 'cash';
-    final total = _cartTotal;
-    final cashCtrl = TextEditingController(text: total.toStringAsFixed(0));
+    String numMode = 'cash'; // 'cash' | 'discount'
+    String cashStr = _cartTotal > 0 ? _cartTotal.toStringAsFixed(0) : '0';
+    String discountStr = _discount > 0 ? _discount.toStringAsFixed(0) : '0';
 
-    showDialog<void>(
+    showModalBottomSheet<void>(
       context: context,
-      builder: (dialogCtx) {
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetCtx) {
         return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            final received = double.tryParse(cashCtrl.text) ?? 0;
-            final change = received - total;
+          builder: (ctx, setSheetState) {
+            final discountVal = (double.tryParse(discountStr) ?? 0).clamp(0.0, _cartSubtotal);
+            final netTotal = (_cartSubtotal - discountVal).clamp(0.0, double.infinity);
+            final cashReceived = double.tryParse(cashStr) ?? 0;
+            final change = cashReceived - netTotal;
 
-            return AlertDialog(
-              title: const Text('เลือกช่องทางชำระเงิน'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Center(
-                      child: Text(
-                        formatBaht(total),
-                        style: const TextStyle(
-                          fontSize: 28,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF059669),
+            void pressKey(String k) {
+              setSheetState(() {
+                String current = numMode == 'cash' ? cashStr : discountStr;
+                if (k == 'C') {
+                  current = '0';
+                } else if (k == '⌫') {
+                  current = current.length <= 1 ? '0' : current.substring(0, current.length - 1);
+                } else if (k == '.') {
+                  if (!current.contains('.')) current += '.';
+                } else {
+                  if (current == '0') {
+                    current = (k == '00') ? '0' : k;
+                  } else {
+                    current += k;
+                  }
+                }
+                if (numMode == 'cash') {
+                  cashStr = current;
+                } else {
+                  discountStr = current;
+                  _discount = (double.tryParse(discountStr) ?? 0).clamp(0.0, _cartSubtotal);
+                }
+              });
+            }
+
+            Widget keyBtn(String label, {Color? bg, Color? fg}) {
+              return Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Material(
+                    color: bg ?? Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => pressKey(label),
+                      child: Container(
+                        height: 46,
+                        alignment: Alignment.center,
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: fg ?? const Color(0xFF0F172A),
+                          ),
                         ),
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(value: 'cash', label: Text('เงินสด'), icon: Icon(Icons.money)),
-                        ButtonSegment(value: 'promptpay', label: Text('พร้อมเพย์'), icon: Icon(Icons.qr_code)),
-                      ],
-                      selected: {method},
-                      onSelectionChanged: (s) => setDialogState(() => method = s.first),
+                  ),
+                ),
+              );
+            }
+
+            return Scaffold(
+              appBar: AppBar(
+                title: Text('หน้าแคชเชียร์ ($_cartCount รายการ)'),
+                actions: [
+                  if (_cart.isNotEmpty)
+                    TextButton(
+                      onPressed: () {
+                        setState(() {
+                          _cart.clear();
+                          _discount = 0;
+                        });
+                        Navigator.pop(sheetCtx);
+                      },
+                      child: const Text('ล้างตะกร้า', style: TextStyle(color: Colors.white)),
                     ),
-                    const SizedBox(height: 16),
-                    if (method == 'cash') ...[
-                      TextField(
-                        controller: cashCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        decoration: const InputDecoration(
-                          labelText: 'รับเงินมา (บาท)',
-                          border: OutlineInputBorder(),
-                        ),
-                        onChanged: (_) => setDialogState(() {}),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 6,
-                        children: [total, 100.0, 500.0, 1000.0]
-                            .where((v) => v >= total)
-                            .toSet()
-                            .map(
-                              (v) => ActionChip(
-                                label: Text(v == total ? 'พอดี' : formatBaht(v)),
-                                onPressed: () {
-                                  cashCtrl.text = v.toStringAsFixed(0);
-                                  setDialogState(() {});
-                                },
-                              ),
-                            )
-                            .toList(),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        change >= 0 ? 'เงินทอน: ${formatBaht(change)}' : 'เงินไม่พออีก ${formatBaht(-change)}',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: change >= 0 ? const Color(0xFF059669) : Colors.red,
-                        ),
-                      ),
-                    ] else ...[
-                      Container(
-                        padding: const EdgeInsets.all(20),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEFF6FF),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFFBFDBFE)),
-                        ),
-                        child: const Column(
+                ],
+              ),
+              body: Column(
+                children: [
+                  // Cart items summary
+                  Expanded(
+                    child: _cart.isEmpty
+                        ? const Center(child: Text('ยังไม่มีสินค้าในตะกร้า'))
+                        : ListView.separated(
+                            padding: const EdgeInsets.all(12),
+                            itemCount: _cart.length,
+                            separatorBuilder: (_, __) => const Divider(height: 12),
+                            itemBuilder: (_, i) {
+                              final item = _cart[i];
+                              return Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  buildProductImage(item.product, size: 46, radius: 10),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(item.product.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                                        if (item.toppings.isNotEmpty)
+                                          Text(
+                                            '+ ${item.toppings.map((t) => t.name).join(', ')}',
+                                            style: const TextStyle(fontSize: 12, color: Color(0xFF059669)),
+                                          ),
+                                        if (item.note.isNotEmpty)
+                                          Text(
+                                            'หมายเหตุ: ${item.note}',
+                                            style: const TextStyle(fontSize: 12, color: Colors.orange),
+                                          ),
+                                        Text(
+                                          '${formatBaht(item.unitPrice)} × ${item.qty} = ${formatBaht(item.subtotal)}',
+                                          style: const TextStyle(fontSize: 12, color: Colors.black54),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        visualDensity: VisualDensity.compact,
+                                        icon: const Icon(Icons.remove_circle_outline),
+                                        onPressed: () {
+                                          setState(() => _updateCartQty(item.lineId, -1));
+                                          setSheetState(() {
+                                            final nextNet = (_cartSubtotal - _discount).clamp(0.0, double.infinity);
+                                            cashStr = nextNet.toStringAsFixed(0);
+                                          });
+                                        },
+                                      ),
+                                      Text('${item.qty}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                      IconButton(
+                                        visualDensity: VisualDensity.compact,
+                                        icon: const Icon(Icons.add_circle_outline),
+                                        onPressed: () {
+                                          setState(() => _updateCartQty(item.lineId, 1));
+                                          setSheetState(() {
+                                            final nextNet = (_cartSubtotal - _discount).clamp(0.0, double.infinity);
+                                            cashStr = nextNet.toStringAsFixed(0);
+                                          });
+                                        },
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                  ),
+                  // Bottom cashier keypad panel
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFE2E8F0),
+                      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
                           children: [
-                            Icon(Icons.qr_code_2, size: 110, color: Color(0xFF1D4ED8)),
-                            SizedBox(height: 8),
-                            Text('PromptPay QR', style: TextStyle(fontWeight: FontWeight.bold)),
-                            Text('ตรวจสอบยอดเงินก่อนกดยืนยัน', style: TextStyle(fontSize: 12, color: Colors.black54)),
+                            Expanded(
+                              child: SegmentedButton<String>(
+                                segments: const [
+                                  ButtonSegment(value: 'cash', label: Text('เงินสด'), icon: Icon(Icons.money, size: 16)),
+                                  ButtonSegment(value: 'promptpay', label: Text('พร้อมเพย์'), icon: Icon(Icons.qr_code, size: 16)),
+                                ],
+                                selected: {method},
+                                onSelectionChanged: (s) => setSheetState(() => method = s.first),
+                              ),
+                            ),
                           ],
                         ),
-                      ),
-                    ],
-                  ],
-                ),
+                        const SizedBox(height: 8),
+                        // Total + Change Display
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Column(
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    'ยอดสุทธิ (ลด ${formatBaht(discountVal)})',
+                                    style: const TextStyle(fontSize: 13, color: Colors.black54),
+                                  ),
+                                  Text(
+                                    formatBaht(netTotal),
+                                    style: const TextStyle(
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF059669),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (method == 'cash') ...[
+                                const Divider(height: 10),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      numMode == 'cash' ? 'รับเงิน: ${formatBaht(cashReceived)}' : 'ส่วนลด: ${formatBaht(discountVal)}',
+                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                    ),
+                                    Text(
+                                      change >= 0 ? 'ทอน ${formatBaht(change)}' : 'ขาด ${formatBaht(-change)}',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15,
+                                        color: change >= 0 ? const Color(0xFF059669) : Colors.red,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (method == 'cash') ...[
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: ChoiceChip(
+                                  label: const Text('ป้อนรับเงิน'),
+                                  selected: numMode == 'cash',
+                                  onSelected: (_) => setSheetState(() => numMode = 'cash'),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: ChoiceChip(
+                                  label: const Text('ป้อนส่วนลด'),
+                                  selected: numMode == 'discount',
+                                  onSelected: (_) => setSheetState(() => numMode = 'discount'),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              ActionChip(
+                                label: const Text('พอดี'),
+                                onPressed: () => setSheetState(() => cashStr = netTotal.toStringAsFixed(0)),
+                              ),
+                              const SizedBox(width: 4),
+                              ActionChip(
+                                label: const Text('100'),
+                                onPressed: () => setSheetState(() => cashStr = '100'),
+                              ),
+                              const SizedBox(width: 4),
+                              ActionChip(
+                                label: const Text('500'),
+                                onPressed: () => setSheetState(() => cashStr = '500'),
+                              ),
+                              const SizedBox(width: 4),
+                              ActionChip(
+                                label: const Text('1000'),
+                                onPressed: () => setSheetState(() => cashStr = '1000'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Row(children: [keyBtn('7'), keyBtn('8'), keyBtn('9'), keyBtn('⌫', bg: const Color(0xFFFEE2E2), fg: Colors.red)]),
+                          Row(children: [keyBtn('4'), keyBtn('5'), keyBtn('6'), keyBtn('C', bg: const Color(0xFFFEF3C7), fg: Colors.orange)]),
+                          Row(children: [keyBtn('1'), keyBtn('2'), keyBtn('3'), keyBtn('.')]),
+                          Row(children: [keyBtn('00'), keyBtn('0'), Expanded(
+                            flex: 2,
+                            child: Padding(
+                              padding: const EdgeInsets.all(3),
+                              child: FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xFF059669),
+                                  minimumSize: const Size.fromHeight(46),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                                onPressed: (_cart.isEmpty || change < 0)
+                                    ? null
+                                    : () async {
+                                        setState(() => _discount = discountVal);
+                                        Navigator.pop(sheetCtx);
+                                        await _completeOrder(
+                                          method: method,
+                                          cashReceived: cashReceived,
+                                          change: change,
+                                        );
+                                      },
+                                icon: const Icon(Icons.check_circle_outline),
+                                label: const Text('ยืนยันขาย', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                              ),
+                            ),
+                          )]),
+                        ] else ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEFF6FF),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFFBFDBFE)),
+                            ),
+                            child: const Column(
+                              children: [
+                                Icon(Icons.qr_code_2, size: 84, color: Color(0xFF1D4ED8)),
+                                Text('PromptPay QR — ตรวจสอบยอดก่อนยืนยัน', style: TextStyle(fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF059669),
+                                minimumSize: const Size.fromHeight(48),
+                              ),
+                              onPressed: _cart.isEmpty
+                                  ? null
+                                  : () async {
+                                      setState(() => _discount = discountVal);
+                                      Navigator.pop(sheetCtx);
+                                      await _completeOrder(
+                                        method: method,
+                                        cashReceived: netTotal,
+                                        change: 0,
+                                      );
+                                    },
+                              icon: const Icon(Icons.check_circle_outline),
+                              label: const Text('ยืนยันการรับเงินพร้อมเพย์', style: TextStyle(fontWeight: FontWeight.bold)),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogCtx),
-                  child: const Text('ยกเลิก'),
-                ),
-                FilledButton(
-                  onPressed: (method == 'cash' && change < 0)
-                      ? null
-                      : () {
-                          Navigator.pop(dialogCtx);
-                          _completeOrder(
-                            method: method,
-                            cashReceived: method == 'cash' ? received : total,
-                            change: method == 'cash' ? change : 0,
-                          );
-                        },
-                  child: const Text('ยืนยันการขาย'),
-                ),
-              ],
             );
           },
         );
@@ -737,8 +1216,10 @@ class _PosHomePageState extends State<PosHomePage> {
         .map((c) => SaleItem(
               name: c.product.name,
               qty: c.qty,
-              price: c.product.price,
+              price: c.unitPrice,
               cost: c.product.cost,
+              toppings: c.toppings.map((t) => t.name).toList(),
+              note: c.note,
             ))
         .toList();
     final totalCost = _cart.fold(0.0, (sum, c) => sum + c.totalCost);
@@ -772,73 +1253,309 @@ class _PosHomePageState extends State<PosHomePage> {
     await _saveOrders();
 
     if (mounted) {
-      _showReceiptDialog(order);
+      _showReceiptPreviewDialog(order);
     }
   }
 
-  void _showReceiptDialog(SaleOrder order) {
+  SaleOrder _sampleOrder() => SaleOrder(
+        id: 'TEST-001',
+        createdAt: DateTime.now(),
+        items: [
+          SaleItem(name: 'อเมริกาโน่เย็น', qty: 1, price: 55, cost: 20, toppings: ['ช็อตกาแฟเพิ่ม'], note: 'หวานน้อย'),
+          SaleItem(name: 'ครัวซองต์เนยสด', qty: 2, price: 65, cost: 28),
+        ],
+        subtotal: 185,
+        discount: 10,
+        total: 175,
+        totalCost: 76,
+        paymentMethod: 'cash',
+        cashReceived: 200,
+        change: 25,
+      );
+
+  // ===== Receipt Preview Dialog (Before Printing!) =====
+  void _showReceiptPreviewDialog(SaleOrder order) {
+    final previewWidth = _printer.paperWidth == 80 ? 320.0 : 250.0;
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Row(
+        title: const Row(
           children: [
-            const Icon(Icons.check_circle, color: Color(0xFF059669)),
-            const SizedBox(width: 8),
-            Expanded(child: Text('ใบเสร็จ ${order.id}', style: const TextStyle(fontSize: 17))),
+            Icon(Icons.receipt_long, color: Color(0xFF059669)),
+            SizedBox(width: 8),
+            Expanded(child: Text('พรีวิวใบเสร็จก่อนพิมพ์')),
           ],
         ),
         content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('วันที่: ${formatDateTime(order.createdAt)}', style: const TextStyle(fontSize: 12, color: Colors.black54)),
-              const Divider(),
-              ...order.items.map(
-                (item) => Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Row(
+          child: Center(
+            child: Container(
+              width: previewWidth,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                border: Border.all(color: const Color(0xFFCBD5E1)),
+                boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 8, offset: Offset(0, 2))],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_printer.showStoreInfo) ...[
+                    Text(
+                      _printer.storeName,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: _printer.fontSize + 4, fontWeight: FontWeight.bold),
+                    ),
+                    if (_printer.storeAddress.isNotEmpty)
+                      Text(_printer.storeAddress, textAlign: TextAlign.center, style: TextStyle(fontSize: _printer.fontSize - 1)),
+                    if (_printer.storePhone.isNotEmpty)
+                      Text('โทร: ${_printer.storePhone}', textAlign: TextAlign.center, style: TextStyle(fontSize: _printer.fontSize - 1)),
+                    if (_printer.taxId.isNotEmpty)
+                      Text('เลขผู้เสียภาษี: ${_printer.taxId}', textAlign: TextAlign.center, style: TextStyle(fontSize: _printer.fontSize - 1)),
+                    const Divider(),
+                  ],
+                  if (_printer.showOrderId)
+                    Text('บิล: ${order.id}', style: TextStyle(fontSize: _printer.fontSize)),
+                  if (_printer.showDateTime)
+                    Text('วันที่: ${formatDateTime(order.createdAt)}', style: TextStyle(fontSize: _printer.fontSize - 1, color: Colors.black54)),
+                  const Divider(),
+                  ...order.items.map((it) => Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(child: Text('${it.name} x${it.qty}', style: TextStyle(fontSize: _printer.fontSize))),
+                                Text(formatBaht(it.price * it.qty), style: TextStyle(fontSize: _printer.fontSize)),
+                              ],
+                            ),
+                            if (_printer.showToppings && it.toppings.isNotEmpty)
+                              Text('  + ${it.toppings.join(', ')}', style: TextStyle(fontSize: _printer.fontSize - 1, color: Colors.black54)),
+                            if (_printer.showItemNote && it.note.isNotEmpty)
+                              Text('  * ${it.note}', style: TextStyle(fontSize: _printer.fontSize - 1, color: Colors.black54)),
+                          ],
+                        ),
+                      )),
+                  const Divider(),
+                  Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Expanded(child: Text('${item.name} x${item.qty}')),
-                      Text(formatBaht(item.price * item.qty)),
+                      Text('รวม', style: TextStyle(fontSize: _printer.fontSize)),
+                      Text(formatBaht(order.subtotal), style: TextStyle(fontSize: _printer.fontSize)),
                     ],
                   ),
-                ),
-              ),
-              const Divider(),
-              if (order.discount > 0)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [const Text('ส่วนลด'), Text('-${formatBaht(order.discount)}')],
-                ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text('ยอดสุทธิ', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                  Text(formatBaht(order.total), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF059669))),
+                  if (order.discount > 0)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text('ส่วนลด', style: TextStyle(fontSize: _printer.fontSize)),
+                        Text('-${formatBaht(order.discount)}', style: TextStyle(fontSize: _printer.fontSize)),
+                      ],
+                    ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('ยอดสุทธิ', style: TextStyle(fontSize: _printer.fontSize + 2, fontWeight: FontWeight.bold)),
+                      Text(formatBaht(order.total), style: TextStyle(fontSize: _printer.fontSize + 2, fontWeight: FontWeight.bold)),
+                    ],
+                  ),
+                  if (_printer.showPaymentDetail) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      order.paymentMethod == 'cash' ? 'ชำระโดย: เงินสด' : 'ชำระโดย: พร้อมเพย์/โอน',
+                      style: TextStyle(fontSize: _printer.fontSize - 1),
+                    ),
+                    if (order.paymentMethod == 'cash' && _printer.showCashChange)
+                      Text(
+                        'รับ ${formatBaht(order.cashReceived)} / ทอน ${formatBaht(order.change)}',
+                        style: TextStyle(fontSize: _printer.fontSize - 1),
+                      ),
+                  ],
+                  if (_printer.showFooter && _printer.footerText.isNotEmpty) ...[
+                    const Divider(),
+                    Text(
+                      _printer.footerText,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: _printer.fontSize - 1),
+                    ),
+                  ],
                 ],
               ),
-              const SizedBox(height: 6),
-              Text(
-                order.paymentMethod == 'cash'
-                    ? 'ชำระโดย: เงินสด (รับ ${formatBaht(order.cashReceived)} / ทอน ${formatBaht(order.change)})'
-                    : 'ชำระโดย: โอน / พร้อมเพย์',
-                style: const TextStyle(fontSize: 12, color: Colors.black54),
-              ),
-            ],
+            ),
           ),
         ),
         actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('ปิด'),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ปิด')),
+          FilledButton.icon(
+            onPressed: _printing
+                ? null
+                : () async {
+                    Navigator.pop(ctx);
+                    await _printReceipt(order);
+                  },
+            icon: const Icon(Icons.print),
+            label: Text('พิมพ์ (${_printer.copies} ใบ)'),
           ),
         ],
       ),
     );
   }
 
+  Future<void> _printReceipt(SaleOrder order) async {
+    setState(() => _printing = true);
+    try {
+      if (_printer.connectionType == 'network') {
+        await _printNetworkEscPos(order);
+        _toast('ส่งคำสั่งพิมพ์ไปยัง ${_printer.printerIp}:${_printer.printerPort} แล้ว');
+      } else {
+        await _printSystemPdf(order);
+      }
+    } catch (e) {
+      _toast('พิมพ์ไม่สำเร็จ: $e');
+    } finally {
+      if (mounted) setState(() => _printing = false);
+    }
+  }
+
+  Future<void> _printSystemPdf(SaleOrder order) async {
+    final font = await PdfGoogleFonts.notoSansThaiRegular();
+    final fontBold = await PdfGoogleFonts.notoSansThaiBold();
+    final widthPt = (_printer.paperWidth == 80 ? 80 : 58) * PdfPageFormat.mm;
+    final pageFormat = PdfPageFormat(widthPt, double.infinity, marginAll: 4 * PdfPageFormat.mm);
+
+    final doc = pw.Document();
+    doc.addPage(
+      pw.Page(
+        pageFormat: pageFormat,
+        build: (_) => pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+          children: [
+            if (_printer.showStoreInfo) ...[
+              pw.Text(_printer.storeName, textAlign: pw.TextAlign.center, style: pw.TextStyle(font: fontBold, fontSize: _printer.fontSize + 3)),
+              if (_printer.storeAddress.isNotEmpty)
+                pw.Text(_printer.storeAddress, textAlign: pw.TextAlign.center, style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+              if (_printer.storePhone.isNotEmpty)
+                pw.Text('โทร: ${_printer.storePhone}', textAlign: pw.TextAlign.center, style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+              if (_printer.taxId.isNotEmpty)
+                pw.Text('เลขผู้เสียภาษี: ${_printer.taxId}', textAlign: pw.TextAlign.center, style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+              pw.Divider(),
+            ],
+            if (_printer.showOrderId)
+              pw.Text('บิล: ${order.id}', style: pw.TextStyle(font: font, fontSize: _printer.fontSize)),
+            if (_printer.showDateTime)
+              pw.Text('วันที่: ${formatDateTime(order.createdAt)}', style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+            pw.Divider(),
+            ...order.items.map((it) => pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Row(
+                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                      children: [
+                        pw.Expanded(child: pw.Text('${it.name} x${it.qty}', style: pw.TextStyle(font: font, fontSize: _printer.fontSize))),
+                        pw.Text(formatBaht(it.price * it.qty), style: pw.TextStyle(font: font, fontSize: _printer.fontSize)),
+                      ],
+                    ),
+                    if (_printer.showToppings && it.toppings.isNotEmpty)
+                      pw.Text(' + ${it.toppings.join(', ')}', style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+                    if (_printer.showItemNote && it.note.isNotEmpty)
+                      pw.Text(' * ${it.note}', style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+                  ],
+                )),
+            pw.Divider(),
+            if (order.discount > 0)
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text('ส่วนลด', style: pw.TextStyle(font: font, fontSize: _printer.fontSize)),
+                  pw.Text('-${formatBaht(order.discount)}', style: pw.TextStyle(font: font, fontSize: _printer.fontSize)),
+                ],
+              ),
+            pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Text('ยอดสุทธิ', style: pw.TextStyle(font: fontBold, fontSize: _printer.fontSize + 2)),
+                pw.Text(formatBaht(order.total), style: pw.TextStyle(font: fontBold, fontSize: _printer.fontSize + 2)),
+              ],
+            ),
+            if (_printer.showPaymentDetail) ...[
+              pw.SizedBox(height: 3),
+              pw.Text(
+                order.paymentMethod == 'cash' ? 'ชำระโดย: เงินสด' : 'ชำระโดย: พร้อมเพย์/โอน',
+                style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1),
+              ),
+              if (order.paymentMethod == 'cash' && _printer.showCashChange)
+                pw.Text(
+                  'รับ ${formatBaht(order.cashReceived)} / ทอน ${formatBaht(order.change)}',
+                  style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1),
+                ),
+            ],
+            if (_printer.showFooter && _printer.footerText.isNotEmpty) ...[
+              pw.Divider(),
+              pw.Text(_printer.footerText, textAlign: pw.TextAlign.center, style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+            ],
+          ],
+        ),
+      ),
+    );
+
+    final bytes = await doc.save();
+    for (int i = 0; i < _printer.copies.clamp(1, 5); i++) {
+      await Printing.layoutPdf(onLayout: (_) async => bytes);
+    }
+  }
+
+  Future<void> _printNetworkEscPos(SaleOrder order) async {
+    final socket = await Socket.connect(_printer.printerIp, _printer.printerPort, timeout: const Duration(seconds: 5));
+    final lines = <String>[];
+    if (_printer.showStoreInfo) {
+      lines.add(_printer.storeName);
+      if (_printer.storeAddress.isNotEmpty) lines.add(_printer.storeAddress);
+      if (_printer.storePhone.isNotEmpty) lines.add('TEL: ${_printer.storePhone}');
+      if (_printer.taxId.isNotEmpty) lines.add('TAX: ${_printer.taxId}');
+      lines.add('--------------------------------');
+    }
+    if (_printer.showOrderId) lines.add('BILL: ${order.id}');
+    if (_printer.showDateTime) lines.add('DATE: ${formatDateTime(order.createdAt)}');
+    lines.add('--------------------------------');
+    for (final it in order.items) {
+      lines.add('${it.name} x${it.qty}   ${(it.price * it.qty).toStringAsFixed(2)}');
+      if (_printer.showToppings && it.toppings.isNotEmpty) lines.add(' + ${it.toppings.join(', ')}');
+      if (_printer.showItemNote && it.note.isNotEmpty) lines.add(' * ${it.note}');
+    }
+    lines.add('--------------------------------');
+    if (order.discount > 0) lines.add('DISCOUNT: -${order.discount.toStringAsFixed(2)}');
+    lines.add('TOTAL: ${order.total.toStringAsFixed(2)} THB');
+    if (_printer.showPaymentDetail) {
+      lines.add('PAY: ${order.paymentMethod == 'cash' ? 'CASH' : 'PROMPTPAY'}');
+      if (order.paymentMethod == 'cash' && _printer.showCashChange) {
+        lines.add('RCV: ${order.cashReceived.toStringAsFixed(2)} CHG: ${order.change.toStringAsFixed(2)}');
+      }
+    }
+    if (_printer.showFooter && _printer.footerText.isNotEmpty) {
+      lines.add('--------------------------------');
+      lines.add(_printer.footerText);
+    }
+    lines.add('\n\n\n');
+
+    final builder = BytesBuilder();
+    for (int i = 0; i < _printer.copies.clamp(1, 5); i++) {
+      builder.add([0x1B, 0x40]); // ESC @ init
+      if (_printer.openDrawer && i == 0) {
+        builder.add([0x1B, 0x70, 0x00, 0x19, 0xFA]); // Open cash drawer
+      }
+      builder.add(utf8.encode('${lines.join('\n')}\n'));
+      if (_printer.autoCut) {
+        builder.add([0x1D, 0x56, 0x41, 0x03]); // Cut paper
+      }
+    }
+    socket.add(builder.toBytes());
+    await socket.flush();
+    await socket.close();
+  }
+
+  // ===== Product Add / Edit Form with Real Image Picker =====
   void _showProductForm({Product? existing}) {
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final catCtrl = TextEditingController(text: existing?.category ?? 'เครื่องดื่ม');
@@ -846,66 +1563,218 @@ class _PosHomePageState extends State<PosHomePage> {
     final costCtrl = TextEditingController(text: existing != null ? existing.cost.toStringAsFixed(0) : '');
     final stockCtrl = TextEditingController(text: existing != null ? existing.stock.toString() : '20');
     final emojiCtrl = TextEditingController(text: existing?.emoji ?? '☕');
+    String imgBase64 = existing?.imageBase64 ?? '';
 
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(existing == null ? 'เพิ่มสินค้าใหม่' : 'แก้ไขสินค้า'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'ชื่อสินค้า')),
-              TextField(controller: catCtrl, decoration: const InputDecoration(labelText: 'หมวดหมู่')),
-              TextField(controller: priceCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'ราคาขาย (บาท)')),
-              TextField(controller: costCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'ต้นทุน (บาท)')),
-              TextField(controller: stockCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'สต็อก')),
-              TextField(controller: emojiCtrl, decoration: const InputDecoration(labelText: 'ไอคอน Emoji')),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ยกเลิก')),
-          FilledButton(
-            onPressed: () async {
-              final name = nameCtrl.text.trim();
-              final price = double.tryParse(priceCtrl.text) ?? 0;
-              if (name.isEmpty || price <= 0) return;
-
-              final prod = Product(
-                id: existing?.id ?? 'p${DateTime.now().millisecondsSinceEpoch}',
-                name: name,
-                category: catCtrl.text.trim().isEmpty ? 'ทั่วไป' : catCtrl.text.trim(),
-                price: price,
-                cost: double.tryParse(costCtrl.text) ?? 0,
-                stock: int.tryParse(stockCtrl.text) ?? 0,
-                emoji: emojiCtrl.text.trim().isEmpty ? '🛍️' : emojiCtrl.text.trim(),
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          Future<void> pickImage(ImageSource source) async {
+            try {
+              final XFile? file = await _picker.pickImage(
+                source: source,
+                maxWidth: 600,
+                maxHeight: 600,
+                imageQuality: 72,
               );
+              if (file == null) return;
+              final bytes = await file.readAsBytes();
+              setDialogState(() => imgBase64 = base64Encode(bytes));
+            } catch (e) {
+              _toast('เลือกรูปไม่สำเร็จ: $e');
+            }
+          }
 
-              setState(() {
-                if (existing == null) {
-                  _products.add(prod);
-                } else {
-                  final idx = _products.indexWhere((p) => p.id == existing.id);
-                  if (idx >= 0) _products[idx] = prod;
-                }
-              });
-              await _saveProducts();
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('บันทึก'),
-          ),
-        ],
+          return AlertDialog(
+            title: Text(existing == null ? 'เพิ่มสินค้าใหม่' : 'แก้ไขสินค้า'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      imgBase64.isNotEmpty
+                          ? ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: Image.memory(base64Decode(imgBase64), width: 72, height: 72, fit: BoxFit.cover),
+                            )
+                          : _emojiBox(emojiCtrl.text.isEmpty ? '🛍️' : emojiCtrl.text, 72, 12),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: () => pickImage(ImageSource.gallery),
+                              icon: const Icon(Icons.photo_library_outlined, size: 18),
+                              label: const Text('เลือกรูป', style: TextStyle(fontSize: 12)),
+                            ),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton(
+                                    onPressed: () => pickImage(ImageSource.camera),
+                                    child: const Icon(Icons.camera_alt_outlined, size: 18),
+                                  ),
+                                ),
+                                if (imgBase64.isNotEmpty) ...[
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      onPressed: () => setDialogState(() => imgBase64 = ''),
+                                      child: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'ชื่อสินค้า')),
+                  TextField(controller: catCtrl, decoration: const InputDecoration(labelText: 'หมวดหมู่')),
+                  TextField(controller: priceCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'ราคาขาย (บาท)')),
+                  TextField(controller: costCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'ต้นทุน (บาท)')),
+                  TextField(controller: stockCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'สต็อก')),
+                  TextField(controller: emojiCtrl, decoration: const InputDecoration(labelText: 'Emoji สำรอง (กรณีไม่มีรูป)')),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialogCtx), child: const Text('ยกเลิก')),
+              FilledButton(
+                onPressed: () async {
+                  final name = nameCtrl.text.trim();
+                  final price = double.tryParse(priceCtrl.text) ?? 0;
+                  if (name.isEmpty || price <= 0) return;
+
+                  final prod = Product(
+                    id: existing?.id ?? 'p${DateTime.now().millisecondsSinceEpoch}',
+                    name: name,
+                    category: catCtrl.text.trim().isEmpty ? 'ทั่วไป' : catCtrl.text.trim(),
+                    price: price,
+                    cost: double.tryParse(costCtrl.text) ?? 0,
+                    stock: int.tryParse(stockCtrl.text) ?? 0,
+                    emoji: emojiCtrl.text.trim().isEmpty ? '🛍️' : emojiCtrl.text.trim(),
+                    imageBase64: imgBase64,
+                  );
+
+                  setState(() {
+                    if (existing == null) {
+                      _products.add(prod);
+                    } else {
+                      final idx = _products.indexWhere((p) => p.id == existing.id);
+                      if (idx >= 0) _products[idx] = prod;
+                    }
+                  });
+                  await _saveProducts();
+                  if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                },
+                child: const Text('บันทึก'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
+  // ===== Toppings Manager =====
+  void _showToppingsManager() {
+    final nameCtrl = TextEditingController();
+    final priceCtrl = TextEditingController();
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('จัดการท็อปปิ้ง'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 2,
+                      child: TextField(controller: nameCtrl, decoration: const InputDecoration(hintText: 'ชื่อท็อปปิ้ง', isDense: true)),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: TextField(
+                        controller: priceCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(hintText: 'ราคา', isDense: true),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.add_circle, color: Color(0xFF059669)),
+                      onPressed: () async {
+                        final name = nameCtrl.text.trim();
+                        final price = double.tryParse(priceCtrl.text) ?? 0;
+                        if (name.isEmpty) return;
+                        setState(() {
+                          _toppings.add(ToppingOption(
+                            id: 't${DateTime.now().millisecondsSinceEpoch}',
+                            name: name,
+                            price: price,
+                          ));
+                        });
+                        await _saveToppings();
+                        nameCtrl.clear();
+                        priceCtrl.clear();
+                        setDialogState(() {});
+                      },
+                    ),
+                  ],
+                ),
+                const Divider(),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 260),
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: _toppings.length,
+                    itemBuilder: (_, i) {
+                      final t = _toppings[i];
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(t.name),
+                        subtitle: Text('+${formatBaht(t.price)}'),
+                        trailing: IconButton(
+                          icon: const Icon(Icons.delete_outline, color: Colors.red),
+                          onPressed: () async {
+                            setState(() => _toppings.removeWhere((x) => x.id == t.id));
+                            await _saveToppings();
+                            setDialogState(() {});
+                          },
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            FilledButton(onPressed: () => Navigator.pop(dialogCtx), child: const Text('ปิด')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ===== Tabs =====
   Widget _buildPosTab() {
     final items = _filteredProducts;
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
           child: TextField(
             decoration: InputDecoration(
               hintText: 'ค้นหาสินค้า...',
@@ -913,10 +1782,7 @@ class _PosHomePageState extends State<PosHomePage> {
               filled: true,
               fillColor: Colors.white,
               contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 12),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide.none,
-              ),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
             ),
             onChanged: (v) => setState(() => _searchQuery = v),
           ),
@@ -930,10 +1796,9 @@ class _PosHomePageState extends State<PosHomePage> {
             separatorBuilder: (_, __) => const SizedBox(width: 8),
             itemBuilder: (_, i) {
               final cat = _categories[i];
-              final selected = cat == _selectedCategory;
               return ChoiceChip(
                 label: Text(cat),
-                selected: selected,
+                selected: cat == _selectedCategory,
                 onSelected: (_) => setState(() => _selectedCategory = cat),
               );
             },
@@ -944,7 +1809,7 @@ class _PosHomePageState extends State<PosHomePage> {
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 92),
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 2,
-              childAspectRatio: 1.05,
+              childAspectRatio: 0.92,
               crossAxisSpacing: 10,
               mainAxisSpacing: 10,
             ),
@@ -953,7 +1818,7 @@ class _PosHomePageState extends State<PosHomePage> {
               final p = items[i];
               final inCart = _cart.where((c) => c.product.id == p.id).fold(0, (s, c) => s + c.qty);
               return InkWell(
-                onTap: () => _addToCart(p),
+                onTap: () => _showProductCustomizeSheet(p),
                 borderRadius: BorderRadius.circular(16),
                 child: Ink(
                   decoration: BoxDecoration(
@@ -966,19 +1831,29 @@ class _PosHomePageState extends State<PosHomePage> {
                   ),
                   child: Stack(
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(p.emoji, style: const TextStyle(fontSize: 32)),
-                            Column(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(
+                            child: ClipRRect(
+                              borderRadius: const BorderRadius.vertical(top: Radius.circular(15)),
+                              child: p.imageBase64.isNotEmpty
+                                  ? Image.memory(base64Decode(p.imageBase64), fit: BoxFit.cover)
+                                  : Container(
+                                      color: const Color(0xFFF1F5F9),
+                                      alignment: Alignment.center,
+                                      child: Text(p.emoji, style: const TextStyle(fontSize: 44)),
+                                    ),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
                                   p.name,
-                                  maxLines: 2,
+                                  maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                                 ),
@@ -988,22 +1863,15 @@ class _PosHomePageState extends State<PosHomePage> {
                                   children: [
                                     Text(
                                       formatBaht(p.price),
-                                      style: const TextStyle(
-                                        color: Color(0xFF059669),
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 15,
-                                      ),
+                                      style: const TextStyle(color: Color(0xFF059669), fontWeight: FontWeight.bold, fontSize: 15),
                                     ),
-                                    Text(
-                                      'คงเหลือ ${p.stock}',
-                                      style: const TextStyle(fontSize: 11, color: Colors.black45),
-                                    ),
+                                    Text('เหลือ ${p.stock}', style: const TextStyle(fontSize: 11, color: Colors.black45)),
                                   ],
                                 ),
                               ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                       if (inCart > 0)
                         Positioned(
@@ -1012,10 +1880,7 @@ class _PosHomePageState extends State<PosHomePage> {
                           child: CircleAvatar(
                             radius: 13,
                             backgroundColor: const Color(0xFF059669),
-                            child: Text(
-                              '$inCart',
-                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
-                            ),
+                            child: Text('$inCart', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
                           ),
                         ),
                     ],
@@ -1030,35 +1895,41 @@ class _PosHomePageState extends State<PosHomePage> {
   }
 
   Widget _buildProductsTab() {
-    return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
-      itemCount: _products.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (_, i) {
-        final p = _products[i];
-        return Card(
-          margin: EdgeInsets.zero,
-          child: ListTile(
-            leading: Text(p.emoji, style: const TextStyle(fontSize: 28)),
-            title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: Text('${p.category} • ทุน ${formatBaht(p.cost)} • สต็อก ${p.stock}'),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(formatBaht(p.price), style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF059669))),
-                IconButton(icon: const Icon(Icons.edit_outlined), onPressed: () => _showProductForm(existing: p)),
-                IconButton(
-                  icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                  onPressed: () async {
-                    setState(() => _products.removeWhere((item) => item.id == p.id));
-                    await _saveProducts();
-                  },
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 92),
+      children: [
+        OutlinedButton.icon(
+          onPressed: _showToppingsManager,
+          icon: const Icon(Icons.layers_outlined),
+          label: Text('จัดการท็อปปิ้ง (${_toppings.length} รายการ)'),
+        ),
+        const SizedBox(height: 10),
+        ..._products.map((p) => Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Card(
+                margin: EdgeInsets.zero,
+                child: ListTile(
+                  leading: buildProductImage(p, size: 48, radius: 10),
+                  title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text('${p.category} • ทุน ${formatBaht(p.cost)} • สต็อก ${p.stock}'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(formatBaht(p.price), style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF059669))),
+                      IconButton(icon: const Icon(Icons.edit_outlined), onPressed: () => _showProductForm(existing: p)),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                        onPressed: () async {
+                          setState(() => _products.removeWhere((item) => item.id == p.id));
+                          await _saveProducts();
+                        },
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-          ),
-        );
-      },
+              ),
+            )),
+      ],
     );
   }
 
@@ -1077,10 +1948,7 @@ class _PosHomePageState extends State<PosHomePage> {
           child: ListTile(
             leading: CircleAvatar(
               backgroundColor: const Color(0xFFD1FAE5),
-              child: Icon(
-                o.paymentMethod == 'cash' ? Icons.payments : Icons.qr_code,
-                color: const Color(0xFF059669),
-              ),
+              child: Icon(o.paymentMethod == 'cash' ? Icons.payments : Icons.qr_code, color: const Color(0xFF059669)),
             ),
             title: Text(o.id, style: const TextStyle(fontWeight: FontWeight.bold)),
             subtitle: Text('${formatDateTime(o.createdAt)} • ${o.items.length} รายการ'),
@@ -1088,7 +1956,7 @@ class _PosHomePageState extends State<PosHomePage> {
               formatBaht(o.total),
               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF059669)),
             ),
-            onTap: () => _showReceiptDialog(o),
+            onTap: () => _showReceiptPreviewDialog(o),
           ),
         );
       },
@@ -1135,12 +2003,7 @@ class _PosHomePageState extends State<PosHomePage> {
             statCard('ยอดขายรวม', formatBaht(totalRevenue), Icons.attach_money, const Color(0xFF059669)),
             statCard('จำนวนบิล', '${_orders.length} บิล', Icons.receipt_long, const Color(0xFF2563EB)),
             statCard('กำไรเบื้องต้น', formatBaht(totalProfit), Icons.trending_up, const Color(0xFF7C3AED)),
-            statCard(
-              'เฉลี่ยต่อบิล',
-              formatBaht(_orders.isEmpty ? 0 : totalRevenue / _orders.length),
-              Icons.analytics_outlined,
-              const Color(0xFFD97706),
-            ),
+            statCard('เฉลี่ยต่อบิล', formatBaht(_orders.isEmpty ? 0 : totalRevenue / _orders.length), Icons.analytics_outlined, const Color(0xFFD97706)),
           ],
         ),
         const SizedBox(height: 12),
@@ -1183,10 +2046,204 @@ class _PosHomePageState extends State<PosHomePage> {
     );
   }
 
+  Widget _buildPrinterSettingsTab() {
+    void update(VoidCallback fn) {
+      setState(fn);
+      _savePrinter();
+    }
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+      children: [
+        Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('การเชื่อมต่อเครื่องพิมพ์', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                const SizedBox(height: 10),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'system', label: Text('ระบบ/PDF/BT'), icon: Icon(Icons.print)),
+                    ButtonSegment(value: 'network', label: Text('Wi-Fi / LAN'), icon: Icon(Icons.wifi)),
+                  ],
+                  selected: {_printer.connectionType},
+                  onSelectionChanged: (s) => update(() => _printer.connectionType = s.first),
+                ),
+                if (_printer.connectionType == 'network') ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 3,
+                        child: TextFormField(
+                          initialValue: _printer.printerIp,
+                          decoration: const InputDecoration(labelText: 'IP เครื่องพิมพ์', border: OutlineInputBorder(), isDense: true),
+                          onChanged: (v) => update(() => _printer.printerIp = v.trim()),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextFormField(
+                          initialValue: '${_printer.printerPort}',
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: 'Port', border: OutlineInputBorder(), isDense: true),
+                          onChanged: (v) => update(() => _printer.printerPort = int.tryParse(v) ?? 9100),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    const Text('ขนาดกระดาษ: '),
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: const Text('58mm'),
+                      selected: _printer.paperWidth == 58,
+                      onSelected: (_) => update(() => _printer.paperWidth = 58),
+                    ),
+                    const SizedBox(width: 8),
+                    ChoiceChip(
+                      label: const Text('80mm'),
+                      selected: _printer.paperWidth == 80,
+                      onSelected: (_) => update(() => _printer.paperWidth = 80),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Text('ขนาดตัวอักษร: ${_printer.fontSize.toInt()} pt'),
+                    Expanded(
+                      child: Slider(
+                        min: 8,
+                        max: 16,
+                        divisions: 8,
+                        value: _printer.fontSize.clamp(8, 16),
+                        onChanged: (v) => update(() => _printer.fontSize = v),
+                      ),
+                    ),
+                  ],
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('จำนวนสำเนา'),
+                    Row(
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.remove_circle_outline),
+                          onPressed: _printer.copies > 1 ? () => update(() => _printer.copies--) : null,
+                        ),
+                        Text('${_printer.copies}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                        IconButton(
+                          icon: const Icon(Icons.add_circle_outline),
+                          onPressed: _printer.copies < 5 ? () => update(() => _printer.copies++) : null,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('ข้อมูลหัวบิลและท้ายบิล', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                const SizedBox(height: 8),
+                TextFormField(
+                  initialValue: _printer.storeName,
+                  decoration: const InputDecoration(labelText: 'ชื่อร้าน', isDense: true),
+                  onChanged: (v) => update(() => _printer.storeName = v),
+                ),
+                TextFormField(
+                  initialValue: _printer.storeAddress,
+                  decoration: const InputDecoration(labelText: 'ที่อยู่ร้าน', isDense: true),
+                  onChanged: (v) => update(() => _printer.storeAddress = v),
+                ),
+                TextFormField(
+                  initialValue: _printer.storePhone,
+                  decoration: const InputDecoration(labelText: 'เบอร์โทร', isDense: true),
+                  onChanged: (v) => update(() => _printer.storePhone = v),
+                ),
+                TextFormField(
+                  initialValue: _printer.taxId,
+                  decoration: const InputDecoration(labelText: 'เลขผู้เสียภาษี', isDense: true),
+                  onChanged: (v) => update(() => _printer.taxId = v),
+                ),
+                TextFormField(
+                  initialValue: _printer.footerText,
+                  decoration: const InputDecoration(labelText: 'ข้อความท้ายบิล', isDense: true),
+                  onChanged: (v) => update(() => _printer.footerText = v),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          margin: EdgeInsets.zero,
+          child: Column(
+            children: [
+              SwitchListTile(title: const Text('แสดงข้อมูลร้านหัวบิล'), value: _printer.showStoreInfo, onChanged: (v) => update(() => _printer.showStoreInfo = v)),
+              SwitchListTile(title: const Text('แสดงเลขที่บิล'), value: _printer.showOrderId, onChanged: (v) => update(() => _printer.showOrderId = v)),
+              SwitchListTile(title: const Text('แสดงวันที่และเวลา'), value: _printer.showDateTime, onChanged: (v) => update(() => _printer.showDateTime = v)),
+              SwitchListTile(title: const Text('แสดงท็อปปิ้งในใบเสร็จ'), value: _printer.showToppings, onChanged: (v) => update(() => _printer.showToppings = v)),
+              SwitchListTile(title: const Text('แสดงหมายเหตุเมนู'), value: _printer.showItemNote, onChanged: (v) => update(() => _printer.showItemNote = v)),
+              SwitchListTile(title: const Text('แสดงวิธีชำระเงิน'), value: _printer.showPaymentDetail, onChanged: (v) => update(() => _printer.showPaymentDetail = v)),
+              SwitchListTile(title: const Text('แสดงเงินรับและเงินทอน'), value: _printer.showCashChange, onChanged: (v) => update(() => _printer.showCashChange = v)),
+              SwitchListTile(title: const Text('แสดงข้อความท้ายบิล'), value: _printer.showFooter, onChanged: (v) => update(() => _printer.showFooter = v)),
+              SwitchListTile(title: const Text('ตัดกระดาษอัตโนมัติ (Wi-Fi/LAN)'), value: _printer.autoCut, onChanged: (v) => update(() => _printer.autoCut = v)),
+              SwitchListTile(title: const Text('เด้งลิ้นชักเก็บเงินอัตโนมัติ (Wi-Fi/LAN)'), value: _printer.openDrawer, onChanged: (v) => update(() => _printer.openDrawer = v)),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: () => _showReceiptPreviewDialog(_sampleOrder()),
+                icon: const Icon(Icons.visibility_outlined),
+                label: const Text('พรีวิวใบเสร็จ'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                onPressed: _printing ? null : () => _printReceipt(_sampleOrder()),
+                icon: const Icon(Icons.print),
+                label: const Text('ทดสอบพิมพ์'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final titles = ['ขายหน้าร้าน (POS)', 'จัดการสินค้า', 'ประวัติบิล', 'สรุปยอดขาย'];
-    final pages = [_buildPosTab(), _buildProductsTab(), _buildOrdersTab(), _buildDashboardTab()];
+    final titles = ['ขายหน้าร้าน (POS)', 'จัดการสินค้า & ท็อปปิ้ง', 'ประวัติบิล', 'สรุปยอดขาย', 'ตั้งค่าเครื่องพิมพ์'];
+    final pages = [
+      _buildPosTab(),
+      _buildProductsTab(),
+      _buildOrdersTab(),
+      _buildDashboardTab(),
+      _buildPrinterSettingsTab(),
+    ];
 
     return Scaffold(
       appBar: AppBar(
@@ -1196,11 +2253,7 @@ class _PosHomePageState extends State<PosHomePage> {
             tooltip: 'เช็กอัปเดตแอป',
             onPressed: _checkingUpdate ? null : () => _checkForUpdate(silent: false),
             icon: _checkingUpdate
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
-                  )
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                 : const Icon(Icons.system_update_outlined),
           ),
         ],
@@ -1210,9 +2263,9 @@ class _PosHomePageState extends State<PosHomePage> {
           ? FloatingActionButton.extended(
               backgroundColor: const Color(0xFF059669),
               foregroundColor: Colors.white,
-              onPressed: _showCartSheet,
-              icon: const Icon(Icons.shopping_cart),
-              label: Text('ตะกร้า ($_cartCount) • ${formatBaht(_cartTotal)}'),
+              onPressed: _openCashierSheet,
+              icon: const Icon(Icons.calculate_outlined),
+              label: Text('คิดเงิน ($_cartCount) • ${formatBaht(_cartTotal)}'),
             )
           : _selectedTab == 1
               ? FloatingActionButton.extended(
@@ -1227,10 +2280,11 @@ class _PosHomePageState extends State<PosHomePage> {
         selectedIndex: _selectedTab,
         onDestinationSelected: (i) => setState(() => _selectedTab = i),
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.point_of_sale), label: 'ขายสินค้า'),
+          NavigationDestination(icon: Icon(Icons.point_of_sale), label: 'ขาย'),
           NavigationDestination(icon: Icon(Icons.inventory_2_outlined), label: 'สินค้า'),
           NavigationDestination(icon: Icon(Icons.receipt_long_outlined), label: 'ประวัติ'),
           NavigationDestination(icon: Icon(Icons.bar_chart_outlined), label: 'สรุปยอด'),
+          NavigationDestination(icon: Icon(Icons.print_outlined), label: 'พิมพ์'),
         ],
       ),
     );

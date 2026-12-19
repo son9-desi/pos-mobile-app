@@ -1,5 +1,5 @@
 name: pos_mobile
-description: ระบบขายหน้าร้าน (POS) สำหรับมือถือ พร้อมระบบอัปเดตเวอร์ชันอัตโนมัติผ่าน GitHub Releases
+description: ระบบขายหน้าร้าน (POS) สำหรับมือถือ พร้อมรูปเมนู ท็อปปิ้ง แป้นตัวเลข พรีวิวใบเสร็จ และตั้งค่าเครื่องพิมพ์
 publish_to: "none"
 version: 1.0.0+1
 
@@ -13,6 +13,9 @@ dependencies:
   http: ^1.2.2
   package_info_plus: ^8.0.2
   url_launcher: ^6.3.0
+  image_picker: ^1.1.2
+  pdf: ^3.11.1
+  printing: ^5.13.4
 
 dev_dependencies:
   flutter_test:
