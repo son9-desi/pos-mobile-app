@@ -2443,7 +2443,7 @@ class _PosHomePageState extends State<PosHomePage> {
             slice.addByte(b);
           }
         }
-        slice.addAll([0x0D, 0x0A]);
+        slice.add([0x0D, 0x0A]);
         packets.add(slice.toBytes());
       }
       packets.add([0x1B, 0x32]);
@@ -2467,7 +2467,7 @@ class _PosHomePageState extends State<PosHomePage> {
           }
           slice.addByte(b);
         }
-        slice.addAll([0x0D, 0x0A]);
+        slice.add([0x0D, 0x0A]);
         packets.add(slice.toBytes());
       }
       packets.add([0x1B, 0x32]);
