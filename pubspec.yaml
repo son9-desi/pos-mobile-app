@@ -1,5 +1,5 @@
 name: pos_mobile
-description: ระบบขายหน้าร้าน (POS) สำหรับมือถือ พร้อม GitHub Actions สร้างไฟล์ APK อัตโนมัติ
+description: ระบบขายหน้าร้าน (POS) สำหรับมือถือ พร้อมระบบอัปเดตเวอร์ชันอัตโนมัติผ่าน GitHub Releases
 publish_to: "none"
 version: 1.0.0+1
 
@@ -10,6 +10,9 @@ dependencies:
   flutter:
     sdk: flutter
   shared_preferences: ^2.3.2
+  http: ^1.2.2
+  package_info_plus: ^8.0.2
+  url_launcher: ^6.3.0
 
 dev_dependencies:
   flutter_test:

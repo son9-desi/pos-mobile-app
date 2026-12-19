@@ -1,39 +1,38 @@
-# ระบบ POS มือถือ (Flutter + GitHub Actions Build APK)
+# ระบบ POS มือถือ (Flutter + GitHub Actions Auto-Update)
 
-โปรเจคนี้เป็นแอปขายหน้าร้าน (POS) สำหรับมือถือ Android ที่พร้อมอัปโหลดขึ้น GitHub และบิ้วไฟล์ `.apk` อัตโนมัติด้วย GitHub Actions โดยไม่ต้องติดตั้ง Android Studio บนเครื่อง
+โปรเจคนี้เป็นแอปขายหน้าร้าน (POS) สำหรับมือถือ Android ที่บิ้ว `.apk` อัตโนมัติ ขยับเลขเวอร์ชันอัตโนมัติ ปล่อย **GitHub Release** และมีระบบ **เช็กอัปเดตในตัวแอป** เรียบร้อยแล้ว
 
-## ฟีเจอร์ในแอป
-- **ขายหน้าร้าน (POS):** แยกหมวดหมู่สินค้า ค้นหาสินค้า แตะเพิ่มลงตะกร้า ปรับจำนวน ลดราคา คำนวณยอดสุทธิ
-- **ชำระเงิน:** รองรับเงินสด (ปุ่มรับเงินด่วน + คำนวณเงินทอนอัตโนมัติ) และโอน/พร้อมเพย์
-- **ใบเสร็จ & ประวัติบิล:** ดูรายการขายย้อนหลังและเปิดดูใบเสร็จได้
-- **จัดการสินค้า:** เพิ่ม / แก้ไข / ลบสินค้า ราคาขาย ต้นทุน และสต็อก
-- **สรุปยอดขาย:** ดูยอดขายรวม จำนวนบิล กำไรเบื้องต้น และยอดแยกตามช่องทางชำระเงิน
-- **บันทึกข้อมูลในเครื่อง:** ใช้ `shared_preferences` เก็บสินค้าและประวัติการขายไว้ในเครื่องอัตโนมัติ
+## ฟีเจอร์ที่เพิ่มเข้ามาในเวอร์ชันนี้
+- **ขยับเลขเวอร์ชันอัตโนมัติ:** ทุกครั้งที่ push โค้ดขึ้น `main` ระบบจะสร้างเวอร์ชัน `1.0.<run_number>` ให้ทันที
+- **ปล่อย GitHub Release อัตโนมัติ:** แนบไฟล์ `pos-mobile-release.apk` ไว้ที่หน้า Releases เพื่อให้อุปกรณ์อื่นดาวน์โหลดได้ตรงๆ
+- **เช็กอัปเดตในแอปอัตโนมัติ:** เปิดแอปแล้วจะเช็ก `https://api.github.com/repos/son9-desi/pos-mobile-app/releases/latest` (และกดปุ่มอัปเดตมุมขวาบนเพื่อเช็กเองได้ตลอดเวลา)
+- **รองรับ Keystore Secrets:** หากตั้งค่า Secrets บน GitHub แอปเวอร์ชันใหม่จะติดตั้งทับเวอร์ชันเดิมได้โดยข้อมูลไม่หาย
 
-## วิธีเชื่อมโปรเจคเข้ากับ GitHub ด้วยอีเมลของคุณ
+## วิธีอัปเดตไฟล์เข้า GitHub (`son9-desi/pos-mobile-app`)
 
-1. สร้าง Repository ใหม่บน [GitHub](https://github.com/new) (เข้าสู่ระบบด้วยอีเมลของคุณ) เช่น `pos-mobile-app`
-2. แตกไฟล์ `pos-mobile-flutter-github.zip` ลงในเครื่อง
-3. เปิด Terminal/Command Prompt ในโฟลเดอร์โปรเจค แล้วรันคำสั่งต่อไปนี้ (เปลี่ยนอีเมลและ URL เป็นของคุณ):
+นำ 3 ไฟล์นี้ไปแทนที่ไฟล์เดิมใน Repository ของคุณ:
+1. `pubspec.yaml`
+2. `lib/main.dart`
+3. `.github/workflows/build-apk.yml`
 
+เมื่อ Commit เสร็จแล้ว GitHub Actions จะเริ่มบิ้วและสร้าง Release ใหม่ให้โดยอัตโนมัติ
+
+## (แนะนำ) ตั้งค่า Keystore เพื่อให้ติดตั้งทับแอปเดิมได้โดยข้อมูลไม่หาย
+
+รันคำสั่งนี้ในเครื่องที่มี Java (ครั้งเดียว):
 ```bash
-git init
-git config user.name "Your Name"
-git config user.email "your-email@example.com"
-git add .
-git commit -m "Initial POS mobile app"
-git branch -M main
-git remote add origin https://github.com/<USERNAME>/<REPO_NAME>.git
-git push -u origin main
+keytool -genkey -v -keystore upload-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
 ```
 
-> **หมายเหตุ:** หากไม่สะดวกใช้คำสั่ง Git สามารถกดปุ่ม **Add file > Upload files** บนหน้า GitHub Repository แล้วลากไฟล์ทั้งหมด (รวมโฟลเดอร์ `.github` และ `lib`) ขึ้นไปได้เลย
+แปลงไฟล์เป็นข้อความ Base64 (Windows PowerShell):
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("upload-keystore.jks")) | Set-Clipboard
+```
 
-## วิธีดาวน์โหลดไฟล์ `.apk`
+จากนั้นไปที่ **GitHub > Settings > Secrets and variables > Actions > New repository secret** แล้วเพิ่ม 4 ค่า:
+- `KEYSTORE_BASE64` = ข้อความ Base64 ที่คัดลอกมา
+- `KEYSTORE_PASSWORD` = รหัสผ่าน keystore
+- `KEY_ALIAS` = `upload`
+- `KEY_PASSWORD` = รหัสผ่าน key
 
-1. เมื่อ Push โค้ดขึ้นสาขา `main` แล้ว ให้ไปที่แท็บ **Actions** บน GitHub
-2. รอ workflow ชื่อ **Build Android APK** ทำงานจนขึ้นเครื่องหมายถูกสีเขียว (ประมาณ 3–6 นาที)
-3. คลิกเข้าไปในรอบที่บิ้วเสร็จ เลื่อนลงมาที่หัวข้อ **Artifacts** แล้วคลิกดาวน์โหลด **`pos-mobile-apk`**
-4. แตกไฟล์ `.zip` ที่โหลดมาจะได้ไฟล์ `pos-mobile-release.apk` นำไปติดตั้งบนมือถือ Android ได้ทันที
-
-> หากต้องการรันบิ้วใหม่เองโดยไม่ต้องแก้โค้ด ให้ไปที่ **Actions > Build Android APK > Run workflow**
+> **หมายเหตุ:** หากยังไม่ตั้ง Secrets นี้ ระบบก็ยังบิ้ว `.apk` ได้ปกติทุกครั้งครับ

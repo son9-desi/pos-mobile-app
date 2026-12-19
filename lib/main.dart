@@ -1,6 +1,11 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+const String kGithubRepo = 'son9-desi/pos-mobile-app';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -191,6 +196,27 @@ String formatDateTime(DateTime dt) {
   return '${two(dt.day)}/${two(dt.month)}/${dt.year} ${two(dt.hour)}:${two(dt.minute)}';
 }
 
+bool _isNewerVersion(String remoteTag, String localVersion) {
+  List<int> parse(String v) {
+    final cleaned = v.trim().replaceFirst(RegExp(r'^[vV]'), '').split('+').first;
+    return cleaned
+        .split('.')
+        .map((part) => int.tryParse(part.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)
+        .toList();
+  }
+
+  final r = parse(remoteTag);
+  final l = parse(localVersion);
+  final maxLen = r.length > l.length ? r.length : l.length;
+  for (int i = 0; i < maxLen; i++) {
+    final rv = i < r.length ? r[i] : 0;
+    final lv = i < l.length ? l[i] : 0;
+    if (rv > lv) return true;
+    if (rv < lv) return false;
+  }
+  return false;
+}
+
 class PosHomePage extends StatefulWidget {
   const PosHomePage({super.key});
 
@@ -206,6 +232,8 @@ class _PosHomePageState extends State<PosHomePage> {
   String _selectedCategory = 'ทั้งหมด';
   String _searchQuery = '';
   double _discount = 0;
+  String _appVersion = '-';
+  bool _checkingUpdate = false;
 
   List<Product> _products = [];
   List<CartItem> _cart = [];
@@ -216,6 +244,127 @@ class _PosHomePageState extends State<PosHomePage> {
   void initState() {
     super.initState();
     _loadData();
+    _initVersionAndCheckUpdate();
+  }
+
+  Future<void> _initVersionAndCheckUpdate() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (mounted) {
+        setState(() => _appVersion = '${info.version} (${info.buildNumber})');
+      }
+      await _checkForUpdate(silent: true);
+    } catch (_) {}
+  }
+
+  Future<void> _checkForUpdate({bool silent = false}) async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+
+    try {
+      final info = await PackageInfo.fromPlatform();
+      final uri = Uri.parse('https://api.github.com/repos/$kGithubRepo/releases/latest');
+      final res = await http.get(uri, headers: {'Accept': 'application/vnd.github+json'}).timeout(
+        const Duration(seconds: 10),
+      );
+
+      if (!mounted) return;
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final tagName = (data['tag_name'] as String?) ?? '';
+        final releaseName = (data['name'] as String?) ?? tagName;
+        final body = (data['body'] as String?) ?? '';
+        final htmlUrl = (data['html_url'] as String?) ?? 'https://github.com/$kGithubRepo/releases/latest';
+        String downloadUrl = htmlUrl;
+
+        final assets = data['assets'] as List<dynamic>? ?? [];
+        for (final asset in assets) {
+          final map = asset as Map<String, dynamic>;
+          final name = (map['name'] as String?) ?? '';
+          if (name.toLowerCase().endsWith('.apk')) {
+            downloadUrl = (map['browser_download_url'] as String?) ?? htmlUrl;
+            break;
+          }
+        }
+
+        if (tagName.isNotEmpty && _isNewerVersion(tagName, info.version)) {
+          _showUpdateDialog(
+            currentVersion: info.version,
+            latestVersion: releaseName,
+            notes: body,
+            downloadUrl: downloadUrl,
+          );
+        } else if (!silent) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('แอปเป็นเวอร์ชันล่าสุดแล้ว (v${info.version})')),
+          );
+        }
+      } else if (!silent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('ยังไม่พบ Release ใหม่บน GitHub')),
+        );
+      }
+    } catch (_) {
+      if (!silent && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('ไม่สามารถตรวจสอบอัปเดตได้ กรุณาตรวจสอบอินเทอร์เน็ต')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
+  }
+
+  void _showUpdateDialog({
+    required String currentVersion,
+    required String latestVersion,
+    required String notes,
+    required String downloadUrl,
+  }) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.system_update, color: Color(0xFF059669)),
+            SizedBox(width: 8),
+            Expanded(child: Text('มีเวอร์ชันใหม่พร้อมอัปเดต')),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('เวอร์ชันปัจจุบัน: v$currentVersion'),
+              Text(
+                'เวอร์ชันใหม่: $latestVersion',
+                style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF059669)),
+              ),
+              if (notes.trim().isNotEmpty) ...[
+                const SizedBox(height: 10),
+                const Text('รายละเอียด:', style: TextStyle(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
+                Text(notes.trim(), style: const TextStyle(fontSize: 13)),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ภายหลัง')),
+          FilledButton.icon(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final target = Uri.parse(downloadUrl);
+              await launchUrl(target, mode: LaunchMode.externalApplication);
+            },
+            icon: const Icon(Icons.download),
+            label: const Text('ดาวน์โหลด APK'),
+          ),
+        ],
+      ),
+    );
   }
 
   List<Product> _defaultProducts() => [
@@ -1017,6 +1166,19 @@ class _PosHomePageState extends State<PosHomePage> {
             ),
           ),
         ),
+        const SizedBox(height: 12),
+        Card(
+          margin: EdgeInsets.zero,
+          child: ListTile(
+            leading: const Icon(Icons.system_update, color: Color(0xFF059669)),
+            title: const Text('เวอร์ชันแอป'),
+            subtitle: Text('ThaiPOS v$_appVersion'),
+            trailing: TextButton(
+              onPressed: _checkingUpdate ? null : () => _checkForUpdate(silent: false),
+              child: Text(_checkingUpdate ? 'กำลังเช็ก...' : 'เช็กอัปเดต'),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -1027,7 +1189,22 @@ class _PosHomePageState extends State<PosHomePage> {
     final pages = [_buildPosTab(), _buildProductsTab(), _buildOrdersTab(), _buildDashboardTab()];
 
     return Scaffold(
-      appBar: AppBar(title: Text(titles[_selectedTab])),
+      appBar: AppBar(
+        title: Text(titles[_selectedTab]),
+        actions: [
+          IconButton(
+            tooltip: 'เช็กอัปเดตแอป',
+            onPressed: _checkingUpdate ? null : () => _checkForUpdate(silent: false),
+            icon: _checkingUpdate
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                  )
+                : const Icon(Icons.system_update_outlined),
+          ),
+        ],
+      ),
       body: _loading ? const Center(child: CircularProgressIndicator()) : pages[_selectedTab],
       floatingActionButton: _selectedTab == 0 && _cartCount > 0
           ? FloatingActionButton.extended(
