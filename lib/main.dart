@@ -1967,8 +1967,7 @@ class _PosHomePageState extends State<PosHomePage> {
       if (rune >= 0x20 && rune <= 0x7E) {
         buf.writeCharCode(rune);
       } else if (rune == 0x0A) {
-        buf.write('
-');
+        buf.write('\n');
       } else {
         buf.write('');
       }
@@ -1988,11 +1987,9 @@ class _PosHomePageState extends State<PosHomePage> {
       final l = useTis620 ? left : _toSafeAscii(left);
       final r = useTis620 ? right : _toSafeAscii(right);
       final space = cols - l.length - r.length;
-      if (space >= 1) return '$l${' ' * space}$r
-';
+      if (space >= 1) return '$l${' ' * space}$r\n';
       final maxL = (cols - r.length - 1).clamp(4, cols);
-      return '${l.substring(0, l.length < maxL ? l.length : maxL)} $r
-';
+      return '${l.substring(0, l.length < maxL ? l.length : maxL)} $r\n';
     }
 
     // Init + optional drawer + Thai code page
