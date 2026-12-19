@@ -262,6 +262,11 @@ class PrinterSettings {
   int btDarkness; // 135 | 165 | 195
   int btRetryCount; // 0..3
   int btFeedLines; // 2..6
+  // Thai text & multi-protocol tuning (v3.10)
+  int btCodePage; // -1 = auto/skip, 21, 26, 255
+  int btCharsPerLine; // 0 = auto (32/48), or 24, 30, 32, 42, 48
+  bool btUseCrLf; // true = \r\n, false = \n
+  bool btBoldHeaderTotal; // ESC E / GS ! for store name & total in text modes
 
   PrinterSettings({
     this.connectionType = 'system',
@@ -295,6 +300,10 @@ class PrinterSettings {
     this.btDarkness = 165,
     this.btRetryCount = 2,
     this.btFeedLines = 4,
+    this.btCodePage = 21,
+    this.btCharsPerLine = 0,
+    this.btUseCrLf = true,
+    this.btBoldHeaderTotal = true,
   });
 
   Map<String, dynamic> toJson() => {
@@ -329,6 +338,10 @@ class PrinterSettings {
         'btDarkness': btDarkness,
         'btRetryCount': btRetryCount,
         'btFeedLines': btFeedLines,
+        'btCodePage': btCodePage,
+        'btCharsPerLine': btCharsPerLine,
+        'btUseCrLf': btUseCrLf,
+        'btBoldHeaderTotal': btBoldHeaderTotal,
       };
 
   factory PrinterSettings.fromJson(Map<String, dynamic> json) => PrinterSettings(
@@ -363,6 +376,10 @@ class PrinterSettings {
         btDarkness: (json['btDarkness'] as num?)?.toInt() ?? 165,
         btRetryCount: (json['btRetryCount'] as num?)?.toInt() ?? 2,
         btFeedLines: (json['btFeedLines'] as num?)?.toInt() ?? 4,
+        btCodePage: (json['btCodePage'] as num?)?.toInt() ?? 21,
+        btCharsPerLine: (json['btCharsPerLine'] as num?)?.toInt() ?? 0,
+        btUseCrLf: (json['btUseCrLf'] as bool?) ?? true,
+        btBoldHeaderTotal: (json['btBoldHeaderTotal'] as bool?) ?? true,
       );
 }
 
@@ -1932,15 +1949,100 @@ class _PosHomePageState extends State<PosHomePage> {
 
   String _btModeShortLabel(String mode) {
     switch (mode) {
+      case 'raster_gs_v0_1row':
+        return 'GS v 0 (1px)';
       case 'raster_esc_star':
-        return 'ESC *';
+      case 'raster_esc_star_24':
+        return 'ESC * (24-dot)';
+      case 'raster_esc_star_8':
+        return 'ESC * (8-dot)';
       case 'text_tis620':
-        return 'TIS-620';
+        return 'TIS-620 (1-Pass)';
+      case 'text_tis620_3pass':
+        return 'TIS-620 (3-Pass)';
       case 'text_ascii':
         return 'ASCII';
       default:
         return 'GS v 0';
     }
+  }
+
+  int _effectiveCols() {
+    if (_printer.btCharsPerLine > 0) return _printer.btCharsPerLine;
+    return _printer.paperWidth == 80 ? 48 : 32;
+  }
+
+  String _nl() => _printer.btUseCrLf ? '\r\n' : '\n';
+
+  bool _isThaiCombining(int rune) {
+    return rune == 0x0E31 || // ั
+        (rune >= 0x0E34 && rune <= 0x0E3A) || // ิ ี ึ ื ุ ู ฺ
+        (rune >= 0x0E47 && rune <= 0x0E4E); // ็ ่ ้ ๊ ๋ ์ ํ ๎
+  }
+
+  bool _isThaiUpper(int rune) {
+    return rune == 0x0E31 ||
+        (rune >= 0x0E34 && rune <= 0x0E37) ||
+        (rune >= 0x0E47 && rune <= 0x0E4E);
+  }
+
+  bool _isThaiLower(int rune) {
+    return rune >= 0x0E38 && rune <= 0x0E3A;
+  }
+
+  int _visualThaiLength(String s) {
+    int count = 0;
+    for (final rune in s.runes) {
+      if (!_isThaiCombining(rune)) count++;
+    }
+    return count;
+  }
+
+  String _truncateThaiVisual(String s, int maxCols) {
+    final buf = StringBuffer();
+    int vis = 0;
+    for (final rune in s.runes) {
+      if (_isThaiCombining(rune)) {
+        if (vis > 0) buf.writeCharCode(rune);
+      } else {
+        if (vis >= maxCols) break;
+        buf.writeCharCode(rune);
+        vis++;
+      }
+    }
+    return buf.toString();
+  }
+
+  ({String upper, String middle, String lower}) _splitThai3Pass(String line) {
+    final upper = StringBuffer();
+    final middle = StringBuffer();
+    final lower = StringBuffer();
+
+    final runes = line.runes.toList();
+    int i = 0;
+    while (i < runes.length) {
+      final int r = runes[i];
+      if (!_isThaiCombining(r)) {
+        middle.writeCharCode(r);
+        String upCell = ' ';
+        String lowCell = ' ';
+        int j = i + 1;
+        while (j < runes.length && _isThaiCombining(runes[j])) {
+          if (_isThaiUpper(runes[j])) {
+            upCell = String.fromCharCode(runes[j]);
+          } else if (_isThaiLower(runes[j])) {
+            lowCell = String.fromCharCode(runes[j]);
+          }
+          j++;
+        }
+        upper.write(upCell);
+        lower.write(lowCell);
+        i = j;
+      } else {
+        i++;
+      }
+    }
+    return (upper: upper.toString(), middle: middle.toString(), lower: lower.toString());
   }
 
   List<int> _encodeTis620(String text) {
@@ -1950,10 +2052,10 @@ class _PosHomePageState extends State<PosHomePage> {
         out.add(rune);
       } else if (rune == 0x0A || rune == 0x0D) {
         out.add(rune);
-      } else if (rune >= 0x0E01 && rune <= 0x0E5B) {
-        out.add(rune - 0x0D60);
       } else if (rune == 0x0E3F) {
         out.add(0xDF); // Thai Baht symbol
+      } else if (rune >= 0x0E01 && rune <= 0x0E5B) {
+        out.add(rune - 0x0D60);
       } else {
         out.add(0x20);
       }
@@ -1966,30 +2068,80 @@ class _PosHomePageState extends State<PosHomePage> {
     for (final rune in text.runes) {
       if (rune >= 0x20 && rune <= 0x7E) {
         buf.writeCharCode(rune);
-      } else if (rune == 0x0A) {
-        buf.write('\n');
-      } else {
-        buf.write('');
+      } else if (rune == 0x0A || rune == 0x0D) {
+        buf.writeCharCode(rune);
       }
     }
     final cleaned = buf.toString().trim();
     return cleaned.isEmpty ? '-' : cleaned;
   }
 
-  List<List<int>> _buildTextReceiptPackets(SaleOrder order, {required bool useTis620}) {
-    final int cols = _printer.paperWidth == 80 ? 48 : 32;
+  void _addTextLine(
+    List<List<int>> packets,
+    String text, {
+    required bool useTis620,
+    bool threePass = false,
+    bool bold = false,
+    bool doubleSize = false,
+    bool center = false,
+  }) {
+    final String nl = _nl();
+    List<int> enc(String s) => useTis620 ? _encodeTis620(s) : utf8.encode(_toSafeAscii(s));
+
+    final bytes = <int>[];
+    if (center) bytes.addAll([0x1B, 0x61, 0x01]);
+    if (bold && _printer.btBoldHeaderTotal) bytes.addAll([0x1B, 0x45, 0x01]);
+    if (doubleSize && _printer.btBoldHeaderTotal) bytes.addAll([0x1D, 0x21, 0x11]);
+
+    if (useTis620 && threePass && text.runes.any(_isThaiCombining)) {
+      final layers = _splitThai3Pass(text);
+      final hasUp = layers.upper.trim().isNotEmpty;
+      final hasLow = layers.lower.trim().isNotEmpty;
+      // Tight line spacing for stacked 3-pass Thai
+      bytes.addAll([0x1B, 0x33, 18]);
+      if (hasUp) {
+        bytes.addAll(enc(layers.upper));
+        bytes.addAll(enc(nl));
+      }
+      bytes.addAll(enc(layers.middle));
+      bytes.addAll(enc(nl));
+      if (hasLow) {
+        bytes.addAll(enc(layers.lower));
+        bytes.addAll(enc(nl));
+      }
+      // Restore default line spacing
+      bytes.addAll([0x1B, 0x32]);
+    } else {
+      bytes.addAll(enc(text));
+      bytes.addAll(enc(nl));
+    }
+
+    if (doubleSize && _printer.btBoldHeaderTotal) bytes.addAll([0x1D, 0x21, 0x00]);
+    if (bold && _printer.btBoldHeaderTotal) bytes.addAll([0x1B, 0x45, 0x00]);
+    if (center) bytes.addAll([0x1B, 0x61, 0x00]);
+    packets.add(bytes);
+  }
+
+  List<List<int>> _buildTextReceiptPackets(
+    SaleOrder order, {
+    required bool useTis620,
+    bool threePass = false,
+  }) {
+    final int cols = _effectiveCols();
     final String sep = '-' * cols;
     final packets = <List<int>>[];
 
-    List<int> enc(String s) => useTis620 ? _encodeTis620(s) : utf8.encode(_toSafeAscii(s));
-
-    String twoCol(String left, String right) {
+    String twoCol(String left, String right, {int? colOverride}) {
+      final int c = colOverride ?? cols;
       final l = useTis620 ? left : _toSafeAscii(left);
       final r = useTis620 ? right : _toSafeAscii(right);
-      final space = cols - l.length - r.length;
-      if (space >= 1) return '$l${' ' * space}$r\n';
-      final maxL = (cols - r.length - 1).clamp(4, cols);
-      return '${l.substring(0, l.length < maxL ? l.length : maxL)} $r\n';
+      final lVis = useTis620 ? _visualThaiLength(l) : l.length;
+      final rVis = useTis620 ? _visualThaiLength(r) : r.length;
+      final space = c - lVis - rVis;
+      if (space >= 1) return '$l${' ' * space}$r';
+      final maxL = (c - rVis - 1).clamp(4, c);
+      final truncL = useTis620 ? _truncateThaiVisual(l, maxL) : l.substring(0, l.length < maxL ? l.length : maxL);
+      return '$truncL $r';
     }
 
     // Init + optional drawer + Thai code page
@@ -1997,62 +2149,73 @@ class _PosHomePageState extends State<PosHomePage> {
     if (_printer.openDrawer) {
       init.addAll([0x1B, 0x70, 0x00, 0x19, 0xFA]);
     }
-    if (useTis620) {
-      // Select Thai TIS-620 code page (standard Epson/Xprinter/Thai ESC/POS)
-      init.addAll([0x1B, 0x74, 0x15]);
+    if (useTis620 && _printer.btCodePage >= 0) {
+      init.addAll([0x1B, 0x74, _printer.btCodePage & 0xFF]);
     }
     packets.add(init);
 
-    final sb = StringBuffer();
+    void line(String t, {bool bold = false, bool big = false, bool center = false}) {
+      _addTextLine(
+        packets,
+        t,
+        useTis620: useTis620,
+        threePass: threePass,
+        bold: bold,
+        doubleSize: big,
+        center: center,
+      );
+    }
+
     if (_printer.showStoreInfo) {
-      final name = useTis620 ? _printer.storeName : _toSafeAscii(_printer.storeName);
-      sb.writeln(name);
+      line(useTis620 ? _printer.storeName : _toSafeAscii(_printer.storeName), bold: true, big: true, center: true);
       if (_printer.storeAddress.isNotEmpty) {
-        sb.writeln(useTis620 ? _printer.storeAddress : _toSafeAscii(_printer.storeAddress));
+        line(useTis620 ? _printer.storeAddress : _toSafeAscii(_printer.storeAddress), center: true);
       }
       if (_printer.storePhone.isNotEmpty) {
-        sb.writeln(useTis620 ? 'โทร: ${_printer.storePhone}' : 'Tel: ${_toSafeAscii(_printer.storePhone)}');
+        line(useTis620 ? 'โทร: ${_printer.storePhone}' : 'Tel: ${_toSafeAscii(_printer.storePhone)}', center: true);
       }
       if (_printer.taxId.isNotEmpty) {
-        sb.writeln(useTis620 ? 'เลขผู้เสียภาษี: ${_printer.taxId}' : 'Tax ID: ${_toSafeAscii(_printer.taxId)}');
+        line(useTis620 ? 'เลขผู้เสียภาษี: ${_printer.taxId}' : 'Tax ID: ${_toSafeAscii(_printer.taxId)}', center: true);
       }
-      sb.writeln(sep);
+      line(sep);
     }
 
     if (_printer.showOrderId) {
-      sb.writeln(useTis620 ? 'บิล: ${order.id}' : 'Order: ${order.id}');
+      line(useTis620 ? 'บิล: ${order.id}' : 'Order: ${order.id}', bold: true);
     }
     if (_printer.showDateTime) {
-      sb.writeln(useTis620 ? 'วันที่: ${formatDateTime(order.createdAt)}' : 'Date: ${formatDateTime(order.createdAt)}');
+      line(useTis620 ? 'วันที่: ${formatDateTime(order.createdAt)}' : 'Date: ${formatDateTime(order.createdAt)}');
     }
-    sb.writeln(sep);
+    line(sep);
 
     for (final it in order.items) {
       final itemLabel = useTis620 ? '${it.name} x${it.qty}' : 'Item x${it.qty}';
-      sb.write(twoCol(itemLabel, formatBaht(it.price * it.qty)));
+      line(twoCol(itemLabel, formatBaht(it.price * it.qty)));
       if (_printer.showToppings && it.toppings.isNotEmpty) {
-        sb.writeln(useTis620 ? '  + ${it.toppings.join(', ')}' : '  + ${_toSafeAscii(it.toppings.join(', '))}');
+        line(useTis620 ? '  + ${it.toppings.join(', ')}' : '  + ${_toSafeAscii(it.toppings.join(', '))}');
       }
       if (_printer.showItemNote && it.note.isNotEmpty) {
-        sb.writeln(useTis620 ? '  * ${it.note}' : '  * ${_toSafeAscii(it.note)}');
+        line(useTis620 ? '  * ${it.note}' : '  * ${_toSafeAscii(it.note)}');
       }
     }
 
-    sb.writeln(sep);
-    sb.write(twoCol(useTis620 ? 'รวม' : 'Subtotal', formatBaht(order.subtotal)));
+    line(sep);
+    line(twoCol(useTis620 ? 'รวม' : 'Subtotal', formatBaht(order.subtotal)));
     if (order.discount > 0) {
-      sb.write(twoCol(useTis620 ? 'ส่วนลด' : 'Discount', '-${formatBaht(order.discount)}'));
+      line(twoCol(useTis620 ? 'ส่วนลด' : 'Discount', '-${formatBaht(order.discount)}'));
     }
-    sb.write(twoCol(useTis620 ? 'ยอดสุทธิ' : 'TOTAL', formatBaht(order.total)));
+    // Double-size text is twice as wide -> use half column count when enabled
+    final int totalCols = _printer.btBoldHeaderTotal ? (cols ~/ 2).clamp(12, cols) : cols;
+    line(twoCol(useTis620 ? 'ยอดสุทธิ' : 'TOTAL', formatBaht(order.total), colOverride: totalCols), bold: true, big: true);
 
     if (_printer.showPaymentDetail) {
-      sb.writeln(
+      line(
         useTis620
             ? (order.paymentMethod == 'cash' ? 'ชำระโดย: เงินสด' : 'ชำระโดย: พร้อมเพย์ / โอน')
             : (order.paymentMethod == 'cash' ? 'Pay: CASH' : 'Pay: TRANSFER'),
       );
       if (order.paymentMethod == 'cash' && _printer.showCashChange) {
-        sb.write(
+        line(
           twoCol(
             useTis620 ? 'รับ ${formatBaht(order.cashReceived)}' : 'Cash ${formatBaht(order.cashReceived)}',
             useTis620 ? 'ทอน ${formatBaht(order.change)}' : 'Change ${formatBaht(order.change)}',
@@ -2062,12 +2225,9 @@ class _PosHomePageState extends State<PosHomePage> {
     }
 
     if (_printer.showFooter && _printer.footerText.isNotEmpty) {
-      sb.writeln(sep);
-      sb.writeln(useTis620 ? _printer.footerText : _toSafeAscii(_printer.footerText));
+      line(sep);
+      line(useTis620 ? _printer.footerText : _toSafeAscii(_printer.footerText), center: true);
     }
-
-    final textStr = sb.toString();
-    packets.add(enc(textStr));
 
     final feed = _printer.btFeedLines.clamp(1, 8);
     final tail = List<int>.filled(feed, 0x0A, growable: true);
@@ -2263,9 +2423,10 @@ class _PosHomePageState extends State<PosHomePage> {
     }
     packets.add(init);
 
-    if (_printer.btPrintMode == 'raster_esc_star') {
-      // ESC * 33 (24-dot double-density bit-image) - universally supported on legacy/budget printers
-      packets.add([0x1B, 0x33, 24]); // Set line spacing to 24 dots
+    final mode = _printer.btPrintMode;
+    if (mode == 'raster_esc_star' || mode == 'raster_esc_star_24') {
+      // ESC * 33 (24-dot double-density bit-image)
+      packets.add([0x1B, 0x33, 24]);
       for (int yStart = 0; yStart < totalH; yStart += 24) {
         final slice = BytesBuilder();
         slice.add([
@@ -2277,20 +2438,42 @@ class _PosHomePageState extends State<PosHomePage> {
             int b = 0;
             for (int bit = 0; bit < 8; bit++) {
               final int yy = yStart + k * 8 + bit;
-              if (isBlack(x, yy)) {
-                b |= (1 << (7 - bit));
-              }
+              if (isBlack(x, yy)) b |= (1 << (7 - bit));
             }
             slice.addByte(b);
           }
         }
-        slice.addByte(0x0A);
+        slice.addAll([0x0D, 0x0A]);
         packets.add(slice.toBytes());
       }
-      packets.add([0x1B, 0x32]); // Restore default line spacing
+      packets.add([0x1B, 0x32]);
+    } else if (mode == 'raster_esc_star_8') {
+      // ESC * 0 (8-dot single-density bit-image - most basic legacy command!)
+      final int halfW = widthPx ~/ 2;
+      packets.add([0x1B, 0x33, 16]);
+      for (int yStart = 0; yStart < totalH; yStart += 8) {
+        final slice = BytesBuilder();
+        slice.add([
+          0x1B, 0x2A, 0,
+          halfW & 0xFF, (halfW >> 8) & 0xFF,
+        ]);
+        for (int x = 0; x < halfW; x++) {
+          int b = 0;
+          for (int bit = 0; bit < 8; bit++) {
+            final int yy = yStart + bit;
+            if (isBlack(x * 2, yy) || isBlack(x * 2 + 1, yy)) {
+              b |= (1 << (7 - bit));
+            }
+          }
+          slice.addByte(b);
+        }
+        slice.addAll([0x0D, 0x0A]);
+        packets.add(slice.toBytes());
+      }
+      packets.add([0x1B, 0x32]);
     } else {
-      // GS v 0 raster sliced into configurable tiny bands (default 8 rows = 392 bytes for 58mm!)
-      final int bandHeight = _printer.btBandHeight.clamp(4, 24);
+      // GS v 0 raster (1-row ultra-safe mode OR configurable tiny bands)
+      final int bandHeight = (mode == 'raster_gs_v0_1row') ? 1 : _printer.btBandHeight.clamp(4, 24);
       for (int yStart = 0; yStart < totalH; yStart += bandHeight) {
         final int rows = (yStart + bandHeight <= totalH) ? bandHeight : (totalH - yStart);
         final band = BytesBuilder();
@@ -2304,9 +2487,7 @@ class _PosHomePageState extends State<PosHomePage> {
           for (int bx = 0; bx < bytesPerRow; bx++) {
             int b = 0;
             for (int bit = 0; bit < 8; bit++) {
-              if (isBlack(bx * 8 + bit, yy)) {
-                b |= (1 << (7 - bit));
-              }
+              if (isBlack(bx * 8 + bit, yy)) b |= (1 << (7 - bit));
             }
             band.addByte(b);
           }
@@ -2322,6 +2503,54 @@ class _PosHomePageState extends State<PosHomePage> {
     }
     packets.add(tail);
     return packets;
+  }
+
+  Future<void> _printThaiDiagnosticSlip() async {
+    setState(() => _btBusy = true);
+    try {
+      final hasPerm = await _ensureBluetoothPermission();
+      if (!hasPerm) throw Exception('ยังไม่ได้รับสิทธิ์บลูทูธ');
+      bool connected = await PrintBluetoothThermal.connectionStatus;
+      if (!connected && _printer.bluetoothMac.isNotEmpty) {
+        connected = await PrintBluetoothThermal.connect(macPrinterAddress: _printer.bluetoothMac);
+        if (mounted) setState(() => _btConnected = connected);
+      }
+      if (!connected) throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์บลูทูธ');
+
+      final int cols = _effectiveCols();
+      final packets = <List<int>>[];
+      final init = <int>[0x1B, 0x40];
+      if (_printer.btCodePage >= 0) {
+        init.addAll([0x1B, 0x74, _printer.btCodePage & 0xFF]);
+      }
+      packets.add(init);
+
+      final bool is3Pass = _printer.btPrintMode == 'text_tis620_3pass';
+      _addTextLine(packets, '=== THAI DIAGNOSTIC ===', useTis620: true, bold: true, center: true);
+      _addTextLine(packets, 'Mode: ${_btModeShortLabel(_printer.btPrintMode)} | CP: ${_printer.btCodePage}', useTis620: true);
+      _addTextLine(packets, 'Cols: $cols | CRLF: ${_printer.btUseCrLf ? "ON" : "OFF"}', useTis620: true);
+      _addTextLine(packets, '1234567890' * ((cols ~/ 10) + 1), useTis620: true);
+      _addTextLine(packets, '-' * cols, useTis620: true);
+      _addTextLine(packets, 'ก ข ค ง จ ฉ ช ซ ณ ด ต', useTis620: true, threePass: is3Pass);
+      _addTextLine(packets, 'กิ กี กึ กื กุ กู ก่ ก้ ก๊ ก๋', useTis620: true, threePass: is3Pass);
+      _addTextLine(packets, 'พี่น้ำแข็งปั่น ชาเย็น ไข่มุก ฿65', useTis620: true, threePass: is3Pass);
+      _addTextLine(packets, 'ขอบคุณที่ใช้บริการครับ', useTis620: true, threePass: is3Pass);
+
+      final feed = _printer.btFeedLines.clamp(2, 8);
+      final tail = List<int>.filled(feed, 0x0A, growable: true);
+      if (_printer.autoCut) tail.addAll([0x1D, 0x56, 0x41, 0x03]);
+      packets.add(tail);
+
+      for (int i = 0; i < packets.length; i++) {
+        await _writeBtBytesChunked(packets[i], label: 'Diag ${i + 1}/${packets.length}');
+        await Future<void>.delayed(Duration(milliseconds: _printer.btBandDelayMs.clamp(10, 120)));
+      }
+      _toast('ส่งใบทดสอบภาษาไทยแล้ว!');
+    } catch (e) {
+      _toast('พิมพ์ใบทดสอบไม่สำเร็จ: $e');
+    } finally {
+      if (mounted) setState(() => _btBusy = false);
+    }
   }
 
   Future<void> _printBluetoothEscPos(SaleOrder order) async {
@@ -2340,9 +2569,11 @@ class _PosHomePageState extends State<PosHomePage> {
 
     final List<List<int>> packets;
     if (_printer.btPrintMode == 'text_tis620') {
-      packets = _buildTextReceiptPackets(order, useTis620: true);
+      packets = _buildTextReceiptPackets(order, useTis620: true, threePass: false);
+    } else if (_printer.btPrintMode == 'text_tis620_3pass') {
+      packets = _buildTextReceiptPackets(order, useTis620: true, threePass: true);
     } else if (_printer.btPrintMode == 'text_ascii') {
-      packets = _buildTextReceiptPackets(order, useTis620: false);
+      packets = _buildTextReceiptPackets(order, useTis620: false, threePass: false);
     } else {
       packets = await _renderReceiptToEscPosBands(order);
     }
@@ -3129,91 +3360,165 @@ class _PosHomePageState extends State<PosHomePage> {
                         const SizedBox(height: 10),
                         const Divider(height: 1),
                         const SizedBox(height: 10),
-                        const Text('โหมดการพิมพ์บลูทูธ', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                        const Text('โหมดการพิมพ์บลูทูธ (ลองสลับให้เข้ากับเครื่อง)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                         const SizedBox(height: 6),
                         Wrap(
                           spacing: 6,
                           runSpacing: 6,
                           children: [
                             ChoiceChip(
-                              label: const Text('ภาพคม GS v 0'),
-                              selected: _printer.btPrintMode == 'raster_gs_v0',
-                              onSelected: (_) => update(() => _printer.btPrintMode = 'raster_gs_v0'),
-                            ),
-                            ChoiceChip(
-                              label: const Text('ภาพเก่า ESC *'),
-                              selected: _printer.btPrintMode == 'raster_esc_star',
-                              onSelected: (_) => update(() => _printer.btPrintMode = 'raster_esc_star'),
-                            ),
-                            ChoiceChip(
-                              label: const Text('ข้อความ TIS-620'),
+                              label: const Text('TIS-620 (1-Pass)'),
                               selected: _printer.btPrintMode == 'text_tis620',
                               onSelected: (_) => update(() => _printer.btPrintMode = 'text_tis620'),
+                            ),
+                            ChoiceChip(
+                              label: const Text('TIS-620 (3-Pass แก้สระลอย)'),
+                              selected: _printer.btPrintMode == 'text_tis620_3pass',
+                              onSelected: (_) => update(() => _printer.btPrintMode = 'text_tis620_3pass'),
                             ),
                             ChoiceChip(
                               label: const Text('อังกฤษ ASCII'),
                               selected: _printer.btPrintMode == 'text_ascii',
                               onSelected: (_) => update(() => _printer.btPrintMode = 'text_ascii'),
                             ),
+                            ChoiceChip(
+                              label: const Text('ภาพ GS v 0'),
+                              selected: _printer.btPrintMode == 'raster_gs_v0',
+                              onSelected: (_) => update(() => _printer.btPrintMode = 'raster_gs_v0'),
+                            ),
+                            ChoiceChip(
+                              label: const Text('ภาพ GS v 0 (1px)'),
+                              selected: _printer.btPrintMode == 'raster_gs_v0_1row',
+                              onSelected: (_) => update(() => _printer.btPrintMode = 'raster_gs_v0_1row'),
+                            ),
+                            ChoiceChip(
+                              label: const Text('ภาพ ESC * (24-dot)'),
+                              selected: _printer.btPrintMode == 'raster_esc_star' || _printer.btPrintMode == 'raster_esc_star_24',
+                              onSelected: (_) => update(() => _printer.btPrintMode = 'raster_esc_star_24'),
+                            ),
+                            ChoiceChip(
+                              label: const Text('ภาพ ESC * (8-dot)'),
+                              selected: _printer.btPrintMode == 'raster_esc_star_8',
+                              onSelected: (_) => update(() => _printer.btPrintMode = 'raster_esc_star_8'),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 8),
-                        const Text('สูตรตั้งค่าด่วน (แก้ปัญหาพิมพ์นิดนึงแล้วหยุด)', style: TextStyle(fontSize: 12, color: Colors.black54)),
+                        const Text('สูตรตั้งค่าด่วน', style: TextStyle(fontSize: 12, color: Colors.black54)),
                         const SizedBox(height: 4),
                         Wrap(
                           spacing: 6,
                           runSpacing: 6,
                           children: [
                             ActionChip(
-                              label: const Text('ทั่วไป (เสถียร)'),
+                              label: const Text('ข้อความไทย (แนะนำ)'),
                               onPressed: () => update(() {
-                                _printer.btPrintMode = 'raster_gs_v0';
-                                _printer.btBandHeight = 8;
+                                _printer.btPrintMode = 'text_tis620';
+                                _printer.btCodePage = 21;
+                                _printer.btUseCrLf = true;
+                                _printer.btBoldHeaderTotal = true;
                                 _printer.btChunkSize = 128;
-                                _printer.btChunkDelayMs = 25;
-                                _printer.btBandDelayMs = 45;
+                                _printer.btChunkDelayMs = 15;
+                                _printer.btBandDelayMs = 25;
                                 _printer.btRetryCount = 2;
                               }),
                             ),
                             ActionChip(
-                              label: const Text('เครื่องเล็ก (ชัวร์สุด)'),
+                              label: const Text('ไทย 3-Pass'),
                               onPressed: () => update(() {
-                                _printer.btPrintMode = 'raster_esc_star';
-                                _printer.btBandHeight = 8;
+                                _printer.btPrintMode = 'text_tis620_3pass';
+                                _printer.btCodePage = 21;
+                                _printer.btUseCrLf = true;
+                                _printer.btChunkSize = 128;
+                                _printer.btChunkDelayMs = 15;
+                                _printer.btBandDelayMs = 25;
+                              }),
+                            ),
+                            ActionChip(
+                              label: const Text('ภาพทีละ 1px (ชัวร์สุด)'),
+                              onPressed: () => update(() {
+                                _printer.btPrintMode = 'raster_gs_v0_1row';
                                 _printer.btChunkSize = 64;
-                                _printer.btChunkDelayMs = 40;
-                                _printer.btBandDelayMs = 80;
+                                _printer.btChunkDelayMs = 25;
+                                _printer.btBandDelayMs = 15;
                                 _printer.btRetryCount = 3;
                               }),
                             ),
                             ActionChip(
-                              label: const Text('ข้อความเร็ว'),
+                              label: const Text('ภาพ 8-dot เก่าสุด'),
                               onPressed: () => update(() {
-                                _printer.btPrintMode = 'text_tis620';
-                                _printer.btChunkSize = 128;
-                                _printer.btChunkDelayMs = 15;
-                                _printer.btBandDelayMs = 20;
-                                _printer.btRetryCount = 2;
-                              }),
-                            ),
-                            ActionChip(
-                              label: const Text('เครื่องเร็ว 80mm'),
-                              onPressed: () => update(() {
-                                _printer.btPrintMode = 'raster_gs_v0';
-                                _printer.btBandHeight = 24;
-                                _printer.btChunkSize = 256;
-                                _printer.btChunkDelayMs = 10;
-                                _printer.btBandDelayMs = 20;
-                                _printer.btRetryCount = 1;
+                                _printer.btPrintMode = 'raster_esc_star_8';
+                                _printer.btChunkSize = 64;
+                                _printer.btChunkDelayMs = 35;
+                                _printer.btBandDelayMs = 60;
+                                _printer.btRetryCount = 3;
                               }),
                             ),
                           ],
                         ),
+                        if (_btConnected) ...[
+                          const SizedBox(height: 6),
+                          OutlinedButton.icon(
+                            onPressed: _btBusy ? null : _printThaiDiagnosticSlip,
+                            icon: const Icon(Icons.fact_check_outlined),
+                            label: const Text('พิมพ์ใบทดสอบภาษาไทย & ไม้บรรทัดคอลัมน์'),
+                          ),
+                        ],
                         const SizedBox(height: 6),
                         ExpansionTile(
                           tilePadding: EdgeInsets.zero,
-                          title: const Text('ปรับแต่งขั้นสูง (ขนาดชุดข้อมูล / ดีเลย์ / ความเข้ม)', style: TextStyle(fontSize: 13)),
+                          title: const Text('ตั้งค่าภาษาไทย & การส่งข้อมูลขั้นสูง', style: TextStyle(fontSize: 13)),
                           children: [
+                            Row(
+                              children: [
+                                const Text('Code Page ไทย: ', style: TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 4,
+                                    children: [(-1, 'ข้าม'), (21, '21'), (26, '26'), (255, '255')]
+                                        .map((e) => ChoiceChip(
+                                              label: Text(e.$2, style: const TextStyle(fontSize: 11)),
+                                              visualDensity: VisualDensity.compact,
+                                              selected: _printer.btCodePage == e.$1,
+                                              onSelected: (_) => update(() => _printer.btCodePage = e.$1),
+                                            ))
+                                        .toList(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                const Text('ตัวอักษร/บรรทัด: ', style: TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 4,
+                                    children: [(0, 'Auto'), (24, '24'), (30, '30'), (32, '32'), (42, '42'), (48, '48')]
+                                        .map((e) => ChoiceChip(
+                                              label: Text(e.$2, style: const TextStyle(fontSize: 11)),
+                                              visualDensity: VisualDensity.compact,
+                                              selected: _printer.btCharsPerLine == e.$1,
+                                              onSelected: (_) => update(() => _printer.btCharsPerLine = e.$1),
+                                            ))
+                                        .toList(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            SwitchListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('ขึ้นบรรทัดใหม่แบบ CRLF (\\r\\n)', style: TextStyle(fontSize: 12)),
+                              value: _printer.btUseCrLf,
+                              onChanged: (v) => update(() => _printer.btUseCrLf = v),
+                            ),
+                            SwitchListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('หัวบิลและยอดสุทธิตัวใหญ่หนา (โหมดข้อความ)', style: TextStyle(fontSize: 12)),
+                              value: _printer.btBoldHeaderTotal,
+                              onChanged: (v) => update(() => _printer.btBoldHeaderTotal = v),
+                            ),
                             if (_printer.btPrintMode == 'raster_gs_v0')
                               Row(
                                 children: [
@@ -3221,7 +3526,7 @@ class _PosHomePageState extends State<PosHomePage> {
                                   Expanded(
                                     child: Wrap(
                                       spacing: 4,
-                                      children: [8, 12, 16, 24]
+                                      children: [4, 8, 12, 16, 24]
                                           .map((v) => ChoiceChip(
                                                 label: Text('${v}px', style: const TextStyle(fontSize: 11)),
                                                 visualDensity: VisualDensity.compact,
@@ -3270,10 +3575,10 @@ class _PosHomePageState extends State<PosHomePage> {
                                 Text('หน่วงระหว่างแถบ: ${_printer.btBandDelayMs} ms', style: const TextStyle(fontSize: 12)),
                                 Expanded(
                                   child: Slider(
-                                    min: 20,
+                                    min: 10,
                                     max: 160,
-                                    divisions: 14,
-                                    value: _printer.btBandDelayMs.toDouble().clamp(20, 160),
+                                    divisions: 15,
+                                    value: _printer.btBandDelayMs.toDouble().clamp(10, 160),
                                     onChanged: (v) => update(() => _printer.btBandDelayMs = v.round()),
                                   ),
                                 ),
