@@ -2,11 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -225,6 +229,8 @@ class SaleOrder {
 
 class PrinterSettings {
   String connectionType; // 'system' | 'network'
+  String bluetoothMac;
+  String bluetoothName;
   String printerIp;
   int printerPort;
   int paperWidth; // 58 | 80
@@ -248,6 +254,8 @@ class PrinterSettings {
 
   PrinterSettings({
     this.connectionType = 'system',
+    this.bluetoothMac = '',
+    this.bluetoothName = '',
     this.printerIp = '192.168.1.100',
     this.printerPort = 9100,
     this.paperWidth = 58,
@@ -272,6 +280,8 @@ class PrinterSettings {
 
   Map<String, dynamic> toJson() => {
         'connectionType': connectionType,
+        'bluetoothMac': bluetoothMac,
+        'bluetoothName': bluetoothName,
         'printerIp': printerIp,
         'printerPort': printerPort,
         'paperWidth': paperWidth,
@@ -296,6 +306,8 @@ class PrinterSettings {
 
   factory PrinterSettings.fromJson(Map<String, dynamic> json) => PrinterSettings(
         connectionType: (json['connectionType'] as String?) ?? 'system',
+        bluetoothMac: (json['bluetoothMac'] as String?) ?? '',
+        bluetoothName: (json['bluetoothName'] as String?) ?? '',
         printerIp: (json['printerIp'] as String?) ?? '192.168.1.100',
         printerPort: (json['printerPort'] as num?)?.toInt() ?? 9100,
         paperWidth: (json['paperWidth'] as num?)?.toInt() ?? 58,
@@ -422,6 +434,9 @@ class _PosHomePageState extends State<PosHomePage> {
   String _appVersion = '-';
   bool _checkingUpdate = false;
   bool _printing = false;
+  bool _btBusy = false;
+  bool _btConnected = false;
+  List<BluetoothInfo> _btDevices = [];
 
   List<Product> _products = [];
   List<ToppingOption> _toppings = [];
@@ -510,7 +525,20 @@ class _PosHomePageState extends State<PosHomePage> {
     await prefs.setString(_printerKey, jsonEncode(_printer.toJson()));
   }
 
+  Future<void> _cleanupOldUpdateFiles() async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final entries = tempDir.listSync();
+      for (final entity in entries) {
+        if (entity is File && entity.path.toLowerCase().endsWith('.apk')) {
+          await entity.delete();
+        }
+      }
+    } catch (_) {}
+  }
+
   Future<void> _initVersionAndCheckUpdate() async {
+    await _cleanupOldUpdateFiles();
     try {
       final info = await PackageInfo.fromPlatform();
       if (mounted) {
@@ -552,14 +580,27 @@ class _PosHomePageState extends State<PosHomePage> {
         }
 
         if (tagName.isNotEmpty && _isNewerVersion(tagName, info.version)) {
-          _showUpdateDialog(
-            currentVersion: info.version,
-            latestVersion: releaseName,
-            notes: body,
-            downloadUrl: downloadUrl,
-          );
-        } else if (!silent) {
-          _toast('แอปเป็นเวอร์ชันล่าสุดแล้ว (v${info.version})');
+          final prefs = await SharedPreferences.getInstance();
+          final notifiedKey = 'update_notified_tag_$tagName';
+          final alreadyNotified = prefs.getBool(notifiedKey) ?? false;
+
+          // แจ้งเตือนอัตโนมัติเฉพาะการเปิดแอปครั้งแรกของเวอร์ชันนั้นเท่านั้น
+          if (silent && alreadyNotified) {
+            return;
+          }
+          await prefs.setBool(notifiedKey, true);
+
+          if (mounted) {
+            await _showInAppUpdateDialog(
+              currentVersion: info.version,
+              latestVersion: releaseName,
+              notes: body,
+              downloadUrl: downloadUrl,
+            );
+          }
+        } else {
+          await _cleanupOldUpdateFiles();
+          if (!silent) _toast('แอปเป็นเวอร์ชันล่าสุดแล้ว (v${info.version})');
         }
       } else if (!silent) {
         _toast('ยังไม่พบ Release ใหม่บน GitHub');
@@ -578,52 +619,200 @@ class _PosHomePageState extends State<PosHomePage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  void _showUpdateDialog({
+  Future<void> _showInAppUpdateDialog({
     required String currentVersion,
     required String latestVersion,
     required String notes,
     required String downloadUrl,
-  }) {
-    showDialog<void>(
+  }) async {
+    bool isDownloading = false;
+    double progress = 0.0;
+    String statusText = '';
+    String? errorText;
+    String? downloadedApkPath;
+
+    await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.system_update, color: Color(0xFF059669)),
-            SizedBox(width: 8),
-            Expanded(child: Text('มีเวอร์ชันใหม่พร้อมอัปเดต')),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('เวอร์ชันปัจจุบัน: v$currentVersion'),
-              Text(
-                'เวอร์ชันใหม่: $latestVersion',
-                style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF059669)),
+      barrierDismissible: true,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          Future<void> startDownloadAndInstall() async {
+            setDialogState(() {
+              isDownloading = true;
+              progress = 0.0;
+              errorText = null;
+              statusText = 'กำลังเชื่อมต่อเซิร์ฟเวอร์ดาวน์โหลด...';
+            });
+
+            http.Client? client;
+            IOSink? sink;
+            try {
+              final tempDir = await getTemporaryDirectory();
+              final apkPath = '${tempDir.path}/pos-mobile-update.apk';
+              final file = File(apkPath);
+              if (await file.exists()) {
+                await file.delete();
+              }
+
+              client = http.Client();
+              final request = http.Request('GET', Uri.parse(downloadUrl));
+              final response = await client.send(request);
+
+              if (response.statusCode != 200) {
+                throw Exception('ดาวน์โหลดไม่สำเร็จ (HTTP ${response.statusCode})');
+              }
+
+              final totalBytes = response.contentLength ?? 0;
+              int receivedBytes = 0;
+              sink = file.openWrite();
+
+              await for (final chunk in response.stream) {
+                sink.add(chunk);
+                receivedBytes += chunk.length;
+                final pct = totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
+                final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
+                final mbTotal = totalBytes > 0 ? ' / ${(totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB' : ' MB';
+                setDialogState(() {
+                  progress = pct;
+                  statusText = totalBytes > 0
+                      ? 'กำลังดาวน์โหลด ${(pct * 100).toStringAsFixed(0)}% ($mbDone$mbTotal)'
+                      : 'กำลังดาวน์โหลด $mbDone MB';
+                });
+              }
+
+              await sink.flush();
+              await sink.close();
+              sink = null;
+              client.close();
+              client = null;
+
+              downloadedApkPath = apkPath;
+              setDialogState(() {
+                progress = 1.0;
+                statusText = 'ดาวน์โหลดครบ 100% กำลังเปิดหน้าติดตั้ง...';
+              });
+
+              final result = await OpenFilex.open(
+                apkPath,
+                type: 'application/vnd.android.package-archive',
+              );
+
+              if (result.type != ResultType.done) {
+                setDialogState(() {
+                  isDownloading = false;
+                  statusText = 'ดาวน์โหลดเสร็จแล้ว แต่เปิดติดตั้งไม่สำเร็จ: ${result.message}';
+                });
+              } else {
+                setDialogState(() {
+                  isDownloading = false;
+                  statusText = 'เปิดหน้าติดตั้งแล้ว กด "อัปเดต" เพื่อติดตั้งและเปิดแอปใหม่';
+                });
+              }
+            } catch (e) {
+              setDialogState(() {
+                isDownloading = false;
+                errorText = 'เกิดข้อผิดพลาด: $e';
+                statusText = '';
+              });
+            } finally {
+              await sink?.close();
+              client?.close();
+            }
+          }
+
+          return PopScope(
+            canPop: !isDownloading,
+            child: AlertDialog(
+              title: const Row(
+                children: [
+                  Icon(Icons.system_update, color: Color(0xFF059669)),
+                  SizedBox(width: 8),
+                  Expanded(child: Text('มีเวอร์ชันใหม่พร้อมอัปเดต', style: TextStyle(fontSize: 18))),
+                ],
               ),
-              if (notes.trim().isNotEmpty) ...[
-                const SizedBox(height: 10),
-                const Text('รายละเอียด:', style: TextStyle(fontWeight: FontWeight.w600)),
-                const SizedBox(height: 4),
-                Text(notes.trim(), style: const TextStyle(fontSize: 13)),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('เวอร์ชันปัจจุบัน: v$currentVersion', style: const TextStyle(fontSize: 13)),
+                          Text(
+                            'เวอร์ชันใหม่: $latestVersion',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF059669),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text('รายละเอียดการอัปเดต:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                    const SizedBox(height: 4),
+                    Text(
+                      notes.trim().isNotEmpty ? notes.trim() : 'ปรับปรุงประสิทธิภาพและแก้ไขบั๊ก',
+                      style: const TextStyle(fontSize: 13, height: 1.35),
+                    ),
+                    if (isDownloading || progress > 0 || statusText.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: LinearProgressIndicator(
+                          value: (isDownloading && progress == 0) ? null : progress,
+                          minHeight: 10,
+                          color: const Color(0xFF059669),
+                          backgroundColor: const Color(0xFFE2E8F0),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        statusText,
+                        style: const TextStyle(fontSize: 12, color: Colors.black87),
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                    if (errorText != null) ...[
+                      const SizedBox(height: 8),
+                      Text(errorText!, style: const TextStyle(fontSize: 12, color: Colors.red)),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                if (!isDownloading)
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogCtx),
+                    child: const Text('ปิด'),
+                  ),
+                if (downloadedApkPath != null && !isDownloading)
+                  OutlinedButton.icon(
+                    onPressed: () => OpenFilex.open(
+                      downloadedApkPath!,
+                      type: 'application/vnd.android.package-archive',
+                    ),
+                    icon: const Icon(Icons.install_mobile),
+                    label: const Text('ติดตั้งอีกครั้ง'),
+                  )
+                else
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                    onPressed: isDownloading ? null : startDownloadAndInstall,
+                    icon: const Icon(Icons.download),
+                    label: Text(isDownloading ? 'กำลังโหลด...' : 'อัปเดตผ่านแอป'),
+                  ),
               ],
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ภายหลัง')),
-          FilledButton.icon(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await launchUrl(Uri.parse(downloadUrl), mode: LaunchMode.externalApplication);
-            },
-            icon: const Icon(Icons.download),
-            label: const Text('ดาวน์โหลด APK'),
-          ),
-        ],
+            ),
+          );
+        },
       ),
     );
   }
@@ -1403,10 +1592,225 @@ class _PosHomePageState extends State<PosHomePage> {
     );
   }
 
+  Future<void> _loadPairedBtPrinters() async {
+    setState(() => _btBusy = true);
+    try {
+      final enabled = await PrintBluetoothThermal.bluetoothEnabled;
+      if (!enabled) {
+        _toast('กรุณาเปิดบลูทูธบนมือถือก่อนครับ');
+        return;
+      }
+      final list = await PrintBluetoothThermal.pairedBluetooths;
+      final status = await PrintBluetoothThermal.connectionStatus;
+      setState(() {
+        _btDevices = list;
+        _btConnected = status;
+      });
+      if (list.isEmpty) {
+        _toast('ไม่พบเครื่องพิมพ์บลูทูธที่จับคู่ไว้ (กรุณา Pair ในตั้งค่ามือถือก่อน)');
+      }
+    } catch (e) {
+      _toast('ค้นหาเครื่องพิมพ์ไม่สำเร็จ: $e');
+    } finally {
+      if (mounted) setState(() => _btBusy = false);
+    }
+  }
+
+  Future<void> _connectBtPrinter(BluetoothInfo device) async {
+    setState(() => _btBusy = true);
+    try {
+      final ok = await PrintBluetoothThermal.connect(macPrinterAddress: device.macAdress);
+      setState(() {
+        _btConnected = ok;
+        if (ok) {
+          _printer.bluetoothMac = device.macAdress;
+          _printer.bluetoothName = device.name;
+        }
+      });
+      if (ok) {
+        await _savePrinter();
+        _toast('เชื่อมต่อ ${device.name} สำเร็จ');
+      } else {
+        _toast('เชื่อมต่อ ${device.name} ไม่สำเร็จ');
+      }
+    } catch (e) {
+      _toast('เชื่อมต่อผิดพลาด: $e');
+    } finally {
+      if (mounted) setState(() => _btBusy = false);
+    }
+  }
+
+  Future<void> _disconnectBtPrinter() async {
+    setState(() => _btBusy = true);
+    try {
+      await PrintBluetoothThermal.disconnect;
+      setState(() => _btConnected = false);
+      _toast('ตัดการเชื่อมต่อบลูทูธแล้ว');
+    } catch (_) {} finally {
+      if (mounted) setState(() => _btBusy = false);
+    }
+  }
+
+  Future<Uint8List> _buildReceiptPdfBytes(SaleOrder order) async {
+    final font = await PdfGoogleFonts.notoSansThaiRegular();
+    final fontBold = await PdfGoogleFonts.notoSansThaiBold();
+    final widthPt = (_printer.paperWidth == 80 ? 80 : 58) * PdfPageFormat.mm;
+    final pageFormat = PdfPageFormat(widthPt, double.infinity, marginAll: 3 * PdfPageFormat.mm);
+
+    final doc = pw.Document();
+    doc.addPage(
+      pw.Page(
+        pageFormat: pageFormat,
+        build: (_) => pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+          children: [
+            if (_printer.showStoreInfo) ...[
+              pw.Text(_printer.storeName, textAlign: pw.TextAlign.center, style: pw.TextStyle(font: fontBold, fontSize: _printer.fontSize + 3)),
+              if (_printer.storeAddress.isNotEmpty)
+                pw.Text(_printer.storeAddress, textAlign: pw.TextAlign.center, style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+              if (_printer.storePhone.isNotEmpty)
+                pw.Text('โทร: ${_printer.storePhone}', textAlign: pw.TextAlign.center, style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+              if (_printer.taxId.isNotEmpty)
+                pw.Text('เลขผู้เสียภาษี: ${_printer.taxId}', textAlign: pw.TextAlign.center, style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+              pw.Divider(),
+            ],
+            if (_printer.showOrderId)
+              pw.Text('บิล: ${order.id}', style: pw.TextStyle(font: font, fontSize: _printer.fontSize)),
+            if (_printer.showDateTime)
+              pw.Text('วันที่: ${formatDateTime(order.createdAt)}', style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+            pw.Divider(),
+            ...order.items.map((it) => pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Row(
+                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                      children: [
+                        pw.Expanded(child: pw.Text('${it.name} x${it.qty}', style: pw.TextStyle(font: font, fontSize: _printer.fontSize))),
+                        pw.Text(formatBaht(it.price * it.qty), style: pw.TextStyle(font: font, fontSize: _printer.fontSize)),
+                      ],
+                    ),
+                    if (_printer.showToppings && it.toppings.isNotEmpty)
+                      pw.Text(' + ${it.toppings.join(', ')}', style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+                    if (_printer.showItemNote && it.note.isNotEmpty)
+                      pw.Text(' * ${it.note}', style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+                  ],
+                )),
+            pw.Divider(),
+            if (order.discount > 0)
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                children: [
+                  pw.Text('ส่วนลด', style: pw.TextStyle(font: font, fontSize: _printer.fontSize)),
+                  pw.Text('-${formatBaht(order.discount)}', style: pw.TextStyle(font: font, fontSize: _printer.fontSize)),
+                ],
+              ),
+            pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Text('ยอดสุทธิ', style: pw.TextStyle(font: fontBold, fontSize: _printer.fontSize + 2)),
+                pw.Text(formatBaht(order.total), style: pw.TextStyle(font: fontBold, fontSize: _printer.fontSize + 2)),
+              ],
+            ),
+            if (_printer.showPaymentDetail) ...[
+              pw.SizedBox(height: 3),
+              pw.Text(
+                order.paymentMethod == 'cash' ? 'ชำระโดย: เงินสด' : 'ชำระโดย: พร้อมเพย์/โอน',
+                style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1),
+              ),
+              if (order.paymentMethod == 'cash' && _printer.showCashChange)
+                pw.Text(
+                  'รับ ${formatBaht(order.cashReceived)} / ทอน ${formatBaht(order.change)}',
+                  style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1),
+                ),
+            ],
+            if (_printer.showFooter && _printer.footerText.isNotEmpty) ...[
+              pw.Divider(),
+              pw.Text(_printer.footerText, textAlign: pw.TextAlign.center, style: pw.TextStyle(font: font, fontSize: _printer.fontSize - 1)),
+            ],
+            pw.SizedBox(height: 10),
+          ],
+        ),
+      ),
+    );
+    return doc.save();
+  }
+
+  Future<List<int>> _pdfBytesToEscPosRaster(Uint8List pdfBytes) async {
+    final targetWidthDots = _printer.paperWidth == 80 ? 576 : 384;
+    final builder = BytesBuilder();
+    builder.add([0x1B, 0x40]); // ESC @ init
+    if (_printer.openDrawer) {
+      builder.add([0x1B, 0x70, 0x00, 0x19, 0xFA]);
+    }
+
+    await for (final page in Printing.raster(pdfBytes, dpi: 203)) {
+      final w = page.width;
+      final h = page.height;
+      final rgba = page.pixels;
+      final outW = w > targetWidthDots ? targetWidthDots : w;
+      final bytesPerRow = (outW + 7) ~/ 8;
+
+      // GS v 0 raster bit image
+      builder.add([
+        0x1D, 0x76, 0x30, 0x00,
+        bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF,
+        h & 0xFF, (h >> 8) & 0xFF,
+      ]);
+
+      for (int y = 0; y < h; y++) {
+        for (int bx = 0; bx < bytesPerRow; bx++) {
+          int b = 0;
+          for (int bit = 0; bit < 8; bit++) {
+            final x = bx * 8 + bit;
+            if (x < outW) {
+              final idx = (y * w + x) * 4;
+              final r = rgba[idx];
+              final g = rgba[idx + 1];
+              final bl = rgba[idx + 2];
+              final a = rgba[idx + 3];
+              final lum = (0.299 * r + 0.587 * g + 0.114 * bl);
+              if (a > 128 && lum < 175) {
+                b |= (1 << (7 - bit));
+              }
+            }
+          }
+          builder.addByte(b);
+        }
+      }
+      break;
+    }
+
+    builder.add([0x0A, 0x0A, 0x0A]);
+    if (_printer.autoCut) {
+      builder.add([0x1D, 0x56, 0x41, 0x03]);
+    }
+    return builder.toBytes();
+  }
+
+  Future<void> _printBluetoothEscPos(SaleOrder order) async {
+    bool connected = await PrintBluetoothThermal.connectionStatus;
+    if (!connected && _printer.bluetoothMac.isNotEmpty) {
+      connected = await PrintBluetoothThermal.connect(macPrinterAddress: _printer.bluetoothMac);
+      if (mounted) setState(() => _btConnected = connected);
+    }
+    if (!connected) {
+      throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์บลูทูธ กรุณาเลือกเครื่องพิมพ์ในแท็บ "พิมพ์"');
+    }
+
+    final pdfBytes = await _buildReceiptPdfBytes(order);
+    final escBytes = await _pdfBytesToEscPosRaster(pdfBytes);
+    for (int i = 0; i < _printer.copies.clamp(1, 5); i++) {
+      await PrintBluetoothThermal.writeBytes(escBytes);
+    }
+  }
+
   Future<void> _printReceipt(SaleOrder order) async {
     setState(() => _printing = true);
     try {
-      if (_printer.connectionType == 'network') {
+      if (_printer.connectionType == 'bluetooth') {
+        await _printBluetoothEscPos(order);
+        _toast('พิมพ์ผ่านบลูทูธสำเร็จ (${_printer.bluetoothName.isNotEmpty ? _printer.bluetoothName : 'Printer'})');
+      } else if (_printer.connectionType == 'network') {
         await _printNetworkEscPos(order);
         _toast('ส่งคำสั่งพิมพ์ไปยัง ${_printer.printerIp}:${_printer.printerPort} แล้ว');
       } else {
@@ -2066,12 +2470,85 @@ class _PosHomePageState extends State<PosHomePage> {
                 const SizedBox(height: 10),
                 SegmentedButton<String>(
                   segments: const [
-                    ButtonSegment(value: 'system', label: Text('ระบบ/PDF/BT'), icon: Icon(Icons.print)),
-                    ButtonSegment(value: 'network', label: Text('Wi-Fi / LAN'), icon: Icon(Icons.wifi)),
+                    ButtonSegment(value: 'bluetooth', label: Text('บลูทูธตรง'), icon: Icon(Icons.bluetooth)),
+                    ButtonSegment(value: 'network', label: Text('Wi-Fi'), icon: Icon(Icons.wifi)),
+                    ButtonSegment(value: 'system', label: Text('PDF/ระบบ'), icon: Icon(Icons.print)),
                   ],
                   selected: {_printer.connectionType},
                   onSelectionChanged: (s) => update(() => _printer.connectionType = s.first),
                 ),
+                if (_printer.connectionType == 'bluetooth') ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: _btConnected ? const Color(0xFFECFDF5) : const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: _btConnected ? const Color(0xFF059669) : const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              _btConnected ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
+                              color: _btConnected ? const Color(0xFF059669) : Colors.black45,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _btConnected
+                                    ? 'เชื่อมต่อแล้ว: ${_printer.bluetoothName}'
+                                    : (_printer.bluetoothName.isNotEmpty
+                                        ? 'จำค่าไว้: ${_printer.bluetoothName} (ยังไม่เชื่อมต่อ)'
+                                        : 'ยังไม่ได้เชื่อมต่อเครื่องพิมพ์บลูทูธ'),
+                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            if (_btConnected)
+                              TextButton(
+                                onPressed: _btBusy ? null : _disconnectBtPrinter,
+                                child: const Text('ตัดต่อ', style: TextStyle(color: Colors.red)),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        OutlinedButton.icon(
+                          onPressed: _btBusy ? null : _loadPairedBtPrinters,
+                          icon: _btBusy
+                              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                              : const Icon(Icons.search),
+                          label: const Text('ค้นหาเครื่องพิมพ์ที่จับคู่ไว้ (Paired)'),
+                        ),
+                        if (_btDevices.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          ..._btDevices.map((d) {
+                            final isSelected = _printer.bluetoothMac == d.macAdress && _btConnected;
+                            return ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(
+                                Icons.print,
+                                color: isSelected ? const Color(0xFF059669) : Colors.black54,
+                              ),
+                              title: Text(d.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                              subtitle: Text(d.macAdress, style: const TextStyle(fontSize: 11)),
+                              trailing: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: isSelected ? const Color(0xFF059669) : null,
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                onPressed: _btBusy ? null : () => _connectBtPrinter(d),
+                                child: Text(isSelected ? 'เชื่อมแล้ว' : 'เชื่อมต่อ'),
+                              ),
+                            );
+                          }),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
                 if (_printer.connectionType == 'network') ...[
                   const SizedBox(height: 10),
                   Row(
