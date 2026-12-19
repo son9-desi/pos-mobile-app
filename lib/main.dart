@@ -274,6 +274,7 @@ class PrinterSettings {
   double btLineHeight; // 1.0..1.8
   double btPaddingX; // 0..24
   int btCustomWidthPx; // 0 = auto (384/576), or 320, 360, 384, 408, 512, 576
+  bool btCancelChineseMode; // send FS . (0x1C 0x2E) after ESC @ to fix Chinese/GBK printers swallowing Thai/raster
 
   PrinterSettings({
     this.connectionType = 'system',
@@ -317,6 +318,7 @@ class PrinterSettings {
     this.btLineHeight = 1.25,
     this.btPaddingX = 10.0,
     this.btCustomWidthPx = 0,
+    this.btCancelChineseMode = true,
   });
 
   Map<String, dynamic> toJson() => {
@@ -361,6 +363,7 @@ class PrinterSettings {
         'btLineHeight': btLineHeight,
         'btPaddingX': btPaddingX,
         'btCustomWidthPx': btCustomWidthPx,
+        'btCancelChineseMode': btCancelChineseMode,
       };
 
   factory PrinterSettings.fromJson(Map<String, dynamic> json) => PrinterSettings(
@@ -405,6 +408,7 @@ class PrinterSettings {
         btLineHeight: (json['btLineHeight'] as num?)?.toDouble() ?? 1.25,
         btPaddingX: (json['btPaddingX'] as num?)?.toDouble() ?? 10.0,
         btCustomWidthPx: (json['btCustomWidthPx'] as num?)?.toInt() ?? 0,
+        btCancelChineseMode: (json['btCancelChineseMode'] as bool?) ?? true,
       );
 }
 
@@ -1976,6 +1980,8 @@ class _PosHomePageState extends State<PosHomePage> {
     switch (mode) {
       case 'bitmap_raw_gs_v0_full':
         return 'Bitmap เต็มใบ';
+      case 'bitmap_star_raster':
+        return 'Star Graphic';
       case 'bitmap_dither_gs_v0':
         return 'Bitmap Dither';
       case 'raster_gs_v0_1row':
@@ -2174,7 +2180,7 @@ class _PosHomePageState extends State<PosHomePage> {
     }
 
     // Init + optional drawer + Thai code page
-    final init = <int>[0x1B, 0x40];
+    final init = <int>[0x1B, 0x40, if (_printer.btCancelChineseMode) ...[0x1C, 0x2E]];
     if (_printer.openDrawer) {
       init.addAll([0x1B, 0x70, 0x00, 0x19, 0xFA]);
     }
@@ -2457,7 +2463,7 @@ class _PosHomePageState extends State<PosHomePage> {
     }
 
     final List<List<int>> packets = [];
-    final init = <int>[0x1B, 0x40];
+    final init = <int>[0x1B, 0x40, if (_printer.btCancelChineseMode) ...[0x1C, 0x2E]];
     if (_printer.openDrawer) {
       init.addAll([0x1B, 0x70, 0x00, 0x19, 0xFA]);
     }
@@ -2557,6 +2563,22 @@ class _PosHomePageState extends State<PosHomePage> {
         }
         packets.add(band.toBytes());
       }
+    } else if (mode == 'bitmap_star_raster') {
+      // Star Graphic Mode (Star SM-L200 / TSP143LAN style: ESC * r A, b n1 n2 data, ESC * r B)
+      packets.add([0x1B, 0x2A, 0x72, 0x41]);
+      for (int yy = 0; yy < totalH; yy++) {
+        final row = BytesBuilder();
+        row.add([0x62, bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF]);
+        for (int bx = 0; bx < bytesPerRow; bx++) {
+          int b = 0;
+          for (int bit = 0; bit < 8; bit++) {
+            if (isBlack(bx * 8 + bit, yy)) b |= (1 << (7 - bit));
+          }
+          row.addByte(b);
+        }
+        packets.add(row.toBytes());
+      }
+      packets.add([0x1B, 0x2A, 0x72, 0x42]);
     } else if (mode == 'bitmap_raw_gs_v0_full') {
       // Single full-frame GS v 0 header (chunked safely on send)
       final full = BytesBuilder();
@@ -2623,7 +2645,7 @@ class _PosHomePageState extends State<PosHomePage> {
 
       final int cols = _effectiveCols();
       final packets = <List<int>>[];
-      final init = <int>[0x1B, 0x40];
+      final init = <int>[0x1B, 0x40, if (_printer.btCancelChineseMode) ...[0x1C, 0x2E]];
       if (_printer.btCodePage >= 0) {
         init.addAll([0x1B, 0x74, _printer.btCodePage & 0xFF]);
       }
@@ -2654,6 +2676,127 @@ class _PosHomePageState extends State<PosHomePage> {
       _toast('พิมพ์ใบทดสอบไม่สำเร็จ: $e');
     } finally {
       if (mounted) setState(() => _btBusy = false);
+    }
+  }
+
+  Future<void> _printGraphicCommandProbe() async {
+    setState(() => _btBusy = true);
+    try {
+      final hasPerm = await _ensureBluetoothPermission();
+      if (!hasPerm) throw Exception('ยังไม่ได้รับสิทธิ์บลูทูธ');
+      bool connected = await PrintBluetoothThermal.connectionStatus;
+      if (!connected && _printer.bluetoothMac.isNotEmpty) {
+        connected = await PrintBluetoothThermal.connect(macPrinterAddress: _printer.bluetoothMac);
+        if (mounted) setState(() => _btConnected = connected);
+      }
+      if (!connected) throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์บลูทูธ');
+
+      final int barBytes = 32; // 256px wide black bar
+      final nl = _nl();
+      final init = <int>[0x1B, 0x40, if (_printer.btCancelChineseMode) ...[0x1C, 0x2E]];
+      await _writeBtBytesChunked(init, label: 'Probe Init');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      // Test 1: GS v 0 (256 x 8 black bar)
+      await _writeBtBytesChunked(utf8.encode('1) GS v 0 BAR:$nl'), label: 'P1 label');
+      final gsBar = BytesBuilder();
+      gsBar.add([0x1D, 0x76, 0x30, 0x00, barBytes & 0xFF, 0, 8, 0]);
+      for (int i = 0; i < barBytes * 8; i++) {
+        gsBar.addByte(0xFF);
+      }
+      gsBar.add([0x0A]);
+      await _writeBtBytesChunked(gsBar.toBytes(), label: 'P1 GS v 0');
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      // Test 2: ESC * 0 (8-dot single-density 128px black bar)
+      await _writeBtBytesChunked(utf8.encode('2) ESC * 0 BAR:$nl'), label: 'P2 label');
+      final escBar = BytesBuilder();
+      escBar.add([0x1B, 0x33, 16, 0x1B, 0x2A, 0, 128, 0]);
+      for (int i = 0; i < 128; i++) {
+        escBar.addByte(0xFF);
+      }
+      escBar.add([0x0D, 0x0A, 0x1B, 0x32]);
+      await _writeBtBytesChunked(escBar.toBytes(), label: 'P2 ESC *');
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      // Test 3: Star Graphic Mode (256 x 8 black bar)
+      await _writeBtBytesChunked(utf8.encode('3) STAR GRAPHIC BAR:$nl'), label: 'P3 label');
+      final star = BytesBuilder();
+      star.add([0x1B, 0x2A, 0x72, 0x41]);
+      for (int y = 0; y < 8; y++) {
+        star.add([0x62, barBytes & 0xFF, 0]);
+        for (int i = 0; i < barBytes; i++) {
+          star.addByte(0xFF);
+        }
+      }
+      star.add([0x1B, 0x2A, 0x72, 0x42, 0x0A, 0x0A, 0x0A]);
+      await _writeBtBytesChunked(star.toBytes(), label: 'P3 Star');
+      _toast('ส่งทดสอบแถบดำทั้ง 3 คำสั่งแล้ว! ดูว่าข้อ 1/2/3 ข้อไหนพิมพ์แถบดำออก');
+    } catch (e) {
+      _toast('ทดสอบแถบดำไม่สำเร็จ: $e');
+    } finally {
+      if (mounted) setState(() => _btBusy = false);
+    }
+  }
+
+  Future<void> _printKitchenTicket(SaleOrder order) async {
+    setState(() => _printing = true);
+    try {
+      final hasPerm = await _ensureBluetoothPermission();
+      if (!hasPerm) throw Exception('ยังไม่ได้รับสิทธิ์บลูทูธ');
+      bool connected = await PrintBluetoothThermal.connectionStatus;
+      if (!connected && _printer.bluetoothMac.isNotEmpty) {
+        connected = await PrintBluetoothThermal.connect(macPrinterAddress: _printer.bluetoothMac);
+        if (mounted) setState(() => _btConnected = connected);
+      }
+      if (!connected) {
+        throw Exception('กรุณาเชื่อมต่อเครื่องพิมพ์บลูทูธก่อนพิมพ์ใบครัว');
+      }
+
+      final int cols = _effectiveCols();
+      final bool useTis = _printer.btPrintMode != 'text_ascii';
+      final bool is3Pass = _printer.btPrintMode == 'text_tis620_3pass';
+      final packets = <List<int>>[];
+      final init = <int>[0x1B, 0x40, if (_printer.btCancelChineseMode) ...[0x1C, 0x2E]];
+      if (useTis && _printer.btCodePage >= 0) {
+        init.addAll([0x1B, 0x74, _printer.btCodePage & 0xFF]);
+      }
+      packets.add(init);
+
+      _addTextLine(packets, useTis ? '*** ใบสั่งทำ / ห้องครัว ***' : '*** KITCHEN ORDER ***',
+          useTis620: useTis, threePass: is3Pass, bold: true, doubleSize: false, center: true);
+      _addTextLine(packets, useTis ? 'บิล: ${order.id}' : 'Order: ${order.id}',
+          useTis620: useTis, bold: true, doubleSize: true);
+      _addTextLine(packets, formatDateTime(order.createdAt), useTis620: useTis);
+      _addTextLine(packets, '-' * cols, useTis620: useTis);
+
+      for (final it in order.items) {
+        _addTextLine(packets, '${it.qty}x ${useTis ? it.name : _toSafeAscii(it.name)}',
+            useTis620: useTis, threePass: is3Pass, bold: true);
+        if (it.toppings.isNotEmpty) {
+          _addTextLine(packets, '   + ${useTis ? it.toppings.join(', ') : _toSafeAscii(it.toppings.join(', '))}',
+              useTis620: useTis, threePass: is3Pass);
+        }
+        if (it.note.isNotEmpty) {
+          _addTextLine(packets, '   * ${useTis ? it.note : _toSafeAscii(it.note)}',
+              useTis620: useTis, threePass: is3Pass);
+        }
+      }
+
+      final feed = _printer.btFeedLines.clamp(2, 8);
+      final tail = List<int>.filled(feed, 0x0A, growable: true);
+      if (_printer.autoCut) tail.addAll([0x1D, 0x56, 0x41, 0x03]);
+      packets.add(tail);
+
+      for (int i = 0; i < packets.length; i++) {
+        await _writeBtBytesChunked(packets[i], label: 'Kitchen ${i + 1}/${packets.length}');
+        await Future<void>.delayed(Duration(milliseconds: _printer.btBandDelayMs.clamp(10, 120)));
+      }
+      _toast('พิมพ์ใบครัว (${order.id}) สำเร็จ!');
+    } catch (e) {
+      _toast('พิมพ์ใบครัวไม่สำเร็จ: $e');
+    } finally {
+      if (mounted) setState(() => _printing = false);
     }
   }
 
@@ -3515,6 +3658,11 @@ class _PosHomePageState extends State<PosHomePage> {
                               selected: _printer.btPrintMode == 'bitmap_dither_gs_v0',
                               onSelected: (_) => update(() => _printer.btPrintMode = 'bitmap_dither_gs_v0'),
                             ),
+                            ChoiceChip(
+                              label: const Text('Star Graphic (SM-L200)'),
+                              selected: _printer.btPrintMode == 'bitmap_star_raster',
+                              onSelected: (_) => update(() => _printer.btPrintMode = 'bitmap_star_raster'),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 8),
@@ -3576,6 +3724,12 @@ class _PosHomePageState extends State<PosHomePage> {
                             onPressed: _btBusy ? null : _printThaiDiagnosticSlip,
                             icon: const Icon(Icons.fact_check_outlined),
                             label: const Text('พิมพ์ใบทดสอบภาษาไทย & ไม้บรรทัดคอลัมน์'),
+                          ),
+                          const SizedBox(height: 6),
+                          OutlinedButton.icon(
+                            onPressed: _btBusy ? null : _printGraphicCommandProbe,
+                            icon: const Icon(Icons.graphic_eq),
+                            label: const Text('ทดสอบแถบดำ 3 คำสั่ง (GS v 0 / ESC * / Star)'),
                           ),
                         ],
                         const SizedBox(height: 6),
@@ -3739,6 +3893,13 @@ class _PosHomePageState extends State<PosHomePage> {
                                   ),
                                 ),
                               ],
+                            ),
+                            SwitchListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('ยกเลิกโหมดจีนอัตโนมัติ (FS . แก้เครื่องพิมพ์ไม่รับภาพ/ไทย)', style: TextStyle(fontSize: 12)),
+                              value: _printer.btCancelChineseMode,
+                              onChanged: (v) => update(() => _printer.btCancelChineseMode = v),
                             ),
                             SwitchListTile(
                               dense: true,
@@ -4033,6 +4194,26 @@ class _PosHomePageState extends State<PosHomePage> {
                 onPressed: _printing ? null : () => _printReceipt(_sampleOrder()),
                 icon: const Icon(Icons.print),
                 label: const Text('ทดสอบพิมพ์'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _printing ? null : () => _printKitchenTicket(_sampleOrder()),
+                icon: const Icon(Icons.restaurant_outlined),
+                label: const Text('ทดสอบใบครัว'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _printing ? null : () => _printSystemPdf(_sampleOrder()),
+                icon: const Icon(Icons.picture_as_pdf_outlined),
+                label: const Text('พิมพ์ผ่านระบบ/RawBT'),
               ),
             ),
           ],
