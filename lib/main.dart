@@ -1699,7 +1699,14 @@ class _PosHomePageState extends State<PosHomePage> {
     final font = await PdfGoogleFonts.notoSansThaiRegular();
     final fontBold = await PdfGoogleFonts.notoSansThaiBold();
     final widthPt = (_printer.paperWidth == 80 ? 80 : 58) * PdfPageFormat.mm;
-    final pageFormat = PdfPageFormat(widthPt, double.infinity, marginAll: 3 * PdfPageFormat.mm);
+    final extraLines = order.items.fold<int>(0, (sum, it) {
+      int n = 1;
+      if (_printer.showToppings && it.toppings.isNotEmpty) n++;
+      if (_printer.showItemNote && it.note.isNotEmpty) n++;
+      return sum + n;
+    });
+    final estHeightMm = (55 + extraLines * 8 + (_printer.showStoreInfo ? 22 : 0) + (_printer.showFooter ? 14 : 0)).toDouble();
+    final pageFormat = PdfPageFormat(widthPt, estHeightMm * PdfPageFormat.mm, marginAll: 3 * PdfPageFormat.mm);
 
     final doc = pw.Document();
     doc.addPage(
@@ -1787,48 +1794,86 @@ class _PosHomePageState extends State<PosHomePage> {
       builder.add([0x1B, 0x70, 0x00, 0x19, 0xFA]);
     }
 
-    await for (final page in Printing.raster(pdfBytes, dpi: 203)) {
+    await for (final page in Printing.raster(pdfBytes, dpi: 180)) {
       final w = page.width;
       final h = page.height;
       final rgba = page.pixels;
       final outW = w > targetWidthDots ? targetWidthDots : w;
       final bytesPerRow = (outW + 7) ~/ 8;
 
-      // GS v 0 raster bit image
-      builder.add([
-        0x1D, 0x76, 0x30, 0x00,
-        bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF,
-        h & 0xFF, (h >> 8) & 0xFF,
-      ]);
+      bool rowHasInk(int y) {
+        for (int x = 0; x < outW; x++) {
+          final idx = (y * w + x) * 4;
+          if (rgba[idx + 3] > 128) {
+            final lum = 0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2];
+            if (lum < 190) return true;
+          }
+        }
+        return false;
+      }
 
-      for (int y = 0; y < h; y++) {
-        for (int bx = 0; bx < bytesPerRow; bx++) {
-          int b = 0;
-          for (int bit = 0; bit < 8; bit++) {
-            final x = bx * 8 + bit;
-            if (x < outW) {
-              final idx = (y * w + x) * 4;
-              final r = rgba[idx];
-              final g = rgba[idx + 1];
-              final bl = rgba[idx + 2];
-              final a = rgba[idx + 3];
-              final lum = (0.299 * r + 0.587 * g + 0.114 * bl);
-              if (a > 128 && lum < 175) {
-                b |= (1 << (7 - bit));
+      // Trim blank top/bottom whitespace so we don't waste paper or buffer
+      int topY = 0;
+      while (topY < h && !rowHasInk(topY)) {
+        topY++;
+      }
+      int botY = h - 1;
+      while (botY > topY && !rowHasInk(botY)) {
+        botY--;
+      }
+      if (topY >= botY) {
+        break;
+      }
+
+      // Send in small 24-row bands (works on cheap 58mm/80mm thermal printers!)
+      const int bandHeight = 24;
+      for (int yStart = topY; yStart <= botY; yStart += bandHeight) {
+        final bandRows = (yStart + bandHeight <= botY + 1) ? bandHeight : (botY + 1 - yStart);
+        builder.add([
+          0x1D, 0x76, 0x30, 0x00,
+          bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF,
+          bandRows & 0xFF, (bandRows >> 8) & 0xFF,
+        ]);
+
+        for (int dy = 0; dy < bandRows; dy++) {
+          final y = yStart + dy;
+          for (int bx = 0; bx < bytesPerRow; bx++) {
+            int b = 0;
+            for (int bit = 0; bit < 8; bit++) {
+              final x = bx * 8 + bit;
+              if (x < outW) {
+                final idx = (y * w + x) * 4;
+                final a = rgba[idx + 3];
+                if (a > 128) {
+                  final lum = 0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2];
+                  if (lum < 190) {
+                    b |= (1 << (7 - bit));
+                  }
+                }
               }
             }
+            builder.addByte(b);
           }
-          builder.addByte(b);
         }
       }
       break;
     }
 
-    builder.add([0x0A, 0x0A, 0x0A]);
+    builder.add([0x0A, 0x0A, 0x0A, 0x0A]);
     if (_printer.autoCut) {
       builder.add([0x1D, 0x56, 0x41, 0x03]);
     }
     return builder.toBytes();
+  }
+
+  Future<void> _writeBtBytesChunked(List<int> bytes) async {
+    const int chunkSize = 512;
+    for (int i = 0; i < bytes.length; i += chunkSize) {
+      final end = (i + chunkSize < bytes.length) ? i + chunkSize : bytes.length;
+      final chunk = bytes.sublist(i, end);
+      await PrintBluetoothThermal.writeBytes(chunk);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
   }
 
   Future<void> _printBluetoothEscPos(SaleOrder order) async {
@@ -1848,7 +1893,7 @@ class _PosHomePageState extends State<PosHomePage> {
     final pdfBytes = await _buildReceiptPdfBytes(order);
     final escBytes = await _pdfBytesToEscPosRaster(pdfBytes);
     for (int i = 0; i < _printer.copies.clamp(1, 5); i++) {
-      await PrintBluetoothThermal.writeBytes(escBytes);
+      await _writeBtBytesChunked(escBytes);
     }
   }
 
@@ -2569,6 +2614,30 @@ class _PosHomePageState extends State<PosHomePage> {
                               : const Icon(Icons.search),
                           label: const Text('ค้นหาเครื่องพิมพ์ที่จับคู่ไว้ (Paired)'),
                         ),
+                        if (_btConnected) ...[
+                          const SizedBox(height: 6),
+                          OutlinedButton.icon(
+                            onPressed: _btBusy
+                                ? null
+                                : () async {
+                                    setState(() => _btBusy = true);
+                                    try {
+                                      final testBytes = <int>[
+                                        0x1B, 0x40,
+                                        ...utf8.encode('=== THAIPOS BLUETOOTH TEST ===\nOK! PRINTER CONNECTED\n\n\n\n'),
+                                      ];
+                                      final ok = await PrintBluetoothThermal.writeBytes(testBytes);
+                                      _toast(ok ? 'ส่งข้อความทดสอบสำเร็จ!' : 'ส่งข้อความทดสอบไม่สำเร็จ');
+                                    } catch (e) {
+                                      _toast('ทดสอบพิมพ์ผิดพลาด: $e');
+                                    } finally {
+                                      if (mounted) setState(() => _btBusy = false);
+                                    }
+                                  },
+                            icon: const Icon(Icons.text_fields),
+                            label: const Text('ทดสอบพิมพ์ข้อความเร็ว (เช็กการรับข้อมูล)'),
+                          ),
+                        ],
                         if (_btDevices.isNotEmpty) ...[
                           const SizedBox(height: 6),
                           ..._btDevices.map((d) {
