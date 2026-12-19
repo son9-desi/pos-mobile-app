@@ -17,22 +17,4 @@
 
 เมื่อ Commit เสร็จแล้ว GitHub Actions จะเริ่มบิ้วและสร้าง Release ใหม่ให้โดยอัตโนมัติ
 
-## (แนะนำ) ตั้งค่า Keystore เพื่อให้ติดตั้งทับแอปเดิมได้โดยข้อมูลไม่หาย
-
-รันคำสั่งนี้ในเครื่องที่มี Java (ครั้งเดียว):
-```bash
-keytool -genkey -v -keystore upload-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
-```
-
-แปลงไฟล์เป็นข้อความ Base64 (Windows PowerShell):
-```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("upload-keystore.jks")) | Set-Clipboard
-```
-
-จากนั้นไปที่ **GitHub > Settings > Secrets and variables > Actions > New repository secret** แล้วเพิ่ม 4 ค่า:
-- `KEYSTORE_BASE64` = ข้อความ Base64 ที่คัดลอกมา
-- `KEYSTORE_PASSWORD` = รหัสผ่าน keystore
-- `KEY_ALIAS` = `upload`
-- `KEY_PASSWORD` = รหัสผ่าน key
-
 > **หมายเหตุ:** หากยังไม่ตั้ง Secrets นี้ ระบบก็ยังบิ้ว `.apk` ได้ปกติทุกครั้งครับ
