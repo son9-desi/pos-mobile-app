@@ -267,6 +267,13 @@ class PrinterSettings {
   int btCharsPerLine; // 0 = auto (32/48), or 24, 30, 32, 42, 48
   bool btUseCrLf; // true = \r\n, false = \n
   bool btBoldHeaderTotal; // ESC E / GS ! for store name & total in text modes
+  // Bitmap/Raster, print speed & Thai font customization (v3.11)
+  int btPrintSpeed; // 1 (slowest/safest) .. 5 (fastest)
+  String btFontStyle; // 'sans' | 'bold' | 'serif' | 'mono'
+  double btHeaderSizeDelta; // 0..14
+  double btLineHeight; // 1.0..1.8
+  double btPaddingX; // 0..24
+  int btCustomWidthPx; // 0 = auto (384/576), or 320, 360, 384, 408, 512, 576
 
   PrinterSettings({
     this.connectionType = 'system',
@@ -304,6 +311,12 @@ class PrinterSettings {
     this.btCharsPerLine = 0,
     this.btUseCrLf = true,
     this.btBoldHeaderTotal = true,
+    this.btPrintSpeed = 3,
+    this.btFontStyle = 'sans',
+    this.btHeaderSizeDelta = 6.0,
+    this.btLineHeight = 1.25,
+    this.btPaddingX = 10.0,
+    this.btCustomWidthPx = 0,
   });
 
   Map<String, dynamic> toJson() => {
@@ -342,6 +355,12 @@ class PrinterSettings {
         'btCharsPerLine': btCharsPerLine,
         'btUseCrLf': btUseCrLf,
         'btBoldHeaderTotal': btBoldHeaderTotal,
+        'btPrintSpeed': btPrintSpeed,
+        'btFontStyle': btFontStyle,
+        'btHeaderSizeDelta': btHeaderSizeDelta,
+        'btLineHeight': btLineHeight,
+        'btPaddingX': btPaddingX,
+        'btCustomWidthPx': btCustomWidthPx,
       };
 
   factory PrinterSettings.fromJson(Map<String, dynamic> json) => PrinterSettings(
@@ -380,6 +399,12 @@ class PrinterSettings {
         btCharsPerLine: (json['btCharsPerLine'] as num?)?.toInt() ?? 0,
         btUseCrLf: (json['btUseCrLf'] as bool?) ?? true,
         btBoldHeaderTotal: (json['btBoldHeaderTotal'] as bool?) ?? true,
+        btPrintSpeed: (json['btPrintSpeed'] as num?)?.toInt() ?? 3,
+        btFontStyle: (json['btFontStyle'] as String?) ?? 'sans',
+        btHeaderSizeDelta: (json['btHeaderSizeDelta'] as num?)?.toDouble() ?? 6.0,
+        btLineHeight: (json['btLineHeight'] as num?)?.toDouble() ?? 1.25,
+        btPaddingX: (json['btPaddingX'] as num?)?.toDouble() ?? 10.0,
+        btCustomWidthPx: (json['btCustomWidthPx'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -1949,6 +1974,10 @@ class _PosHomePageState extends State<PosHomePage> {
 
   String _btModeShortLabel(String mode) {
     switch (mode) {
+      case 'bitmap_raw_gs_v0_full':
+        return 'Bitmap เต็มใบ';
+      case 'bitmap_dither_gs_v0':
+        return 'Bitmap Dither';
       case 'raster_gs_v0_1row':
         return 'GS v 0 (1px)';
       case 'raster_esc_star':
@@ -2238,11 +2267,37 @@ class _PosHomePageState extends State<PosHomePage> {
     return packets;
   }
 
+  String? _btFontFamily() {
+    switch (_printer.btFontStyle) {
+      case 'serif':
+        return 'serif';
+      case 'mono':
+        return 'monospace';
+      default:
+        return null;
+    }
+  }
+
+  TextStyle _btTextStyle(double fs, {bool bold = false}) {
+    final bool forceBold = _printer.btFontStyle == 'bold';
+    return TextStyle(
+      color: const Color(0xFF000000),
+      fontFamily: _btFontFamily(),
+      fontSize: fs,
+      fontWeight: (bold || forceBold) ? FontWeight.bold : FontWeight.normal,
+      height: _printer.btLineHeight.clamp(1.0, 1.8),
+    );
+  }
+
   Future<({Uint8List rgba, int widthPx, int heightPx})> _renderReceiptRgba(SaleOrder order) async {
-    final int widthPx = _printer.paperWidth == 80 ? 576 : 384;
-    final double padX = 10.0;
-    final double contentW = widthPx - (padX * 2);
-    final double baseFs = (_printer.fontSize * (_printer.paperWidth == 80 ? 2.15 : 1.9)).clamp(18.0, 32.0);
+    final int autoW = _printer.paperWidth == 80 ? 576 : 384;
+    final int rawW = _printer.btCustomWidthPx > 0 ? _printer.btCustomWidthPx : autoW;
+    // Align width to multiple of 8 for clean ESC/POS byte rows
+    final int widthPx = (rawW ~/ 8) * 8;
+    final double padX = _printer.btPaddingX.clamp(0.0, 28.0);
+    final double contentW = (widthPx - (padX * 2)).clamp(120.0, widthPx.toDouble());
+    final double baseFs = (_printer.fontSize * (_printer.paperWidth == 80 ? 2.15 : 1.9)).clamp(14.0, 38.0);
+    final double headerDelta = _printer.btHeaderSizeDelta.clamp(0.0, 14.0);
 
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
@@ -2258,12 +2313,7 @@ class _PosHomePageState extends State<PosHomePage> {
       final tp = TextPainter(
         text: TextSpan(
           text: text,
-          style: TextStyle(
-            color: const Color(0xFF000000),
-            fontSize: size ?? baseFs,
-            fontWeight: bold ? FontWeight.bold : FontWeight.normal,
-            height: 1.25,
-          ),
+          style: _btTextStyle(size ?? baseFs, bold: bold),
         ),
         textDirection: TextDirection.ltr,
         textAlign: align,
@@ -2278,12 +2328,7 @@ class _PosHomePageState extends State<PosHomePage> {
       final rightTp = TextPainter(
         text: TextSpan(
           text: right,
-          style: TextStyle(
-            color: const Color(0xFF000000),
-            fontSize: fs,
-            fontWeight: bold ? FontWeight.bold : FontWeight.normal,
-            height: 1.25,
-          ),
+          style: _btTextStyle(fs, bold: bold),
         ),
         textDirection: TextDirection.ltr,
         textAlign: ui.TextAlign.right,
@@ -2293,12 +2338,7 @@ class _PosHomePageState extends State<PosHomePage> {
       final leftTp = TextPainter(
         text: TextSpan(
           text: left,
-          style: TextStyle(
-            color: const Color(0xFF000000),
-            fontSize: fs,
-            fontWeight: bold ? FontWeight.bold : FontWeight.normal,
-            height: 1.25,
-          ),
+          style: _btTextStyle(fs, bold: bold),
         ),
         textDirection: TextDirection.ltr,
         textAlign: ui.TextAlign.left,
@@ -2327,30 +2367,30 @@ class _PosHomePageState extends State<PosHomePage> {
     }
 
     if (_printer.showStoreInfo) {
-      addText(_printer.storeName, size: baseFs + 6, bold: true, align: ui.TextAlign.center);
+      addText(_printer.storeName, size: baseFs + headerDelta, bold: true, align: ui.TextAlign.center);
       if (_printer.storeAddress.isNotEmpty) {
-        addText(_printer.storeAddress, size: baseFs - 2, align: ui.TextAlign.center);
+        addText(_printer.storeAddress, size: (baseFs - 2).clamp(12.0, 34.0), align: ui.TextAlign.center);
       }
       if (_printer.storePhone.isNotEmpty) {
-        addText('โทร: ${_printer.storePhone}', size: baseFs - 2, align: ui.TextAlign.center);
+        addText('โทร: ${_printer.storePhone}', size: (baseFs - 2).clamp(12.0, 34.0), align: ui.TextAlign.center);
       }
       if (_printer.taxId.isNotEmpty) {
-        addText('เลขผู้เสียภาษี: ${_printer.taxId}', size: baseFs - 2, align: ui.TextAlign.center);
+        addText('เลขผู้เสียภาษี: ${_printer.taxId}', size: (baseFs - 2).clamp(12.0, 34.0), align: ui.TextAlign.center);
       }
       addDivider();
     }
 
     if (_printer.showOrderId) addText('บิล: ${order.id}', bold: true);
-    if (_printer.showDateTime) addText('วันที่: ${formatDateTime(order.createdAt)}', size: baseFs - 2);
+    if (_printer.showDateTime) addText('วันที่: ${formatDateTime(order.createdAt)}', size: (baseFs - 2).clamp(12.0, 34.0));
     addDivider();
 
     for (final it in order.items) {
       addRow('${it.name} x${it.qty}', formatBaht(it.price * it.qty));
       if (_printer.showToppings && it.toppings.isNotEmpty) {
-        addText('  + ${it.toppings.join(', ')}', size: baseFs - 2);
+        addText('  + ${it.toppings.join(', ')}', size: (baseFs - 2).clamp(12.0, 34.0));
       }
       if (_printer.showItemNote && it.note.isNotEmpty) {
-        addText('  * ${it.note}', size: baseFs - 2);
+        addText('  * ${it.note}', size: (baseFs - 2).clamp(12.0, 34.0));
       }
     }
 
@@ -2359,26 +2399,26 @@ class _PosHomePageState extends State<PosHomePage> {
     if (order.discount > 0) {
       addRow('ส่วนลด', '-${formatBaht(order.discount)}');
     }
-    addRow('ยอดสุทธิ', formatBaht(order.total), size: baseFs + 4, bold: true);
+    addRow('ยอดสุทธิ', formatBaht(order.total), size: baseFs + (headerDelta * 0.65), bold: true);
 
     if (_printer.showPaymentDetail) {
       y += 3;
       addText(
         order.paymentMethod == 'cash' ? 'ชำระโดย: เงินสด' : 'ชำระโดย: พร้อมเพย์ / โอน',
-        size: baseFs - 1,
+        size: (baseFs - 1).clamp(12.0, 34.0),
       );
       if (order.paymentMethod == 'cash' && _printer.showCashChange) {
         addRow(
           'รับ ${formatBaht(order.cashReceived)}',
           'ทอน ${formatBaht(order.change)}',
-          size: baseFs - 1,
+          size: (baseFs - 1).clamp(12.0, 34.0),
         );
       }
     }
 
     if (_printer.showFooter && _printer.footerText.isNotEmpty) {
       addDivider();
-      addText(_printer.footerText, size: baseFs - 1, align: ui.TextAlign.center);
+      addText(_printer.footerText, size: (baseFs - 1).clamp(12.0, 34.0), align: ui.TextAlign.center);
     }
 
     y += 14;
@@ -2471,6 +2511,70 @@ class _PosHomePageState extends State<PosHomePage> {
         packets.add(slice.toBytes());
       }
       packets.add([0x1B, 0x32]);
+    } else if (mode == 'bitmap_dither_gs_v0') {
+      // Floyd-Steinberg error-diffusion dithered bitmap for crisp Thai edges
+      final List<double> gray = List<double>.filled(widthPx * totalH, 255.0);
+      for (int yy = 0; yy < totalH; yy++) {
+        for (int x = 0; x < widthPx; x++) {
+          final int idx = (yy * widthPx + x) * 4;
+          gray[yy * widthPx + x] = (rgba[idx] * 0.299) + (rgba[idx + 1] * 0.587) + (rgba[idx + 2] * 0.114);
+        }
+      }
+      final List<int> mono = List<int>.filled(widthPx * totalH, 0);
+      for (int yy = 0; yy < totalH; yy++) {
+        for (int x = 0; x < widthPx; x++) {
+          final int p = yy * widthPx + x;
+          final double oldVal = gray[p];
+          final double newVal = oldVal < threshold ? 0.0 : 255.0;
+          mono[p] = newVal == 0.0 ? 1 : 0;
+          final double err = oldVal - newVal;
+          if (x + 1 < widthPx) gray[p + 1] += err * 7.0 / 16.0;
+          if (yy + 1 < totalH) {
+            if (x > 0) gray[p + widthPx - 1] += err * 3.0 / 16.0;
+            gray[p + widthPx] += err * 5.0 / 16.0;
+            if (x + 1 < widthPx) gray[p + widthPx + 1] += err * 1.0 / 16.0;
+          }
+        }
+      }
+      final int bandHeight = _printer.btBandHeight.clamp(4, 24);
+      for (int yStart = 0; yStart < totalH; yStart += bandHeight) {
+        final int rows = (yStart + bandHeight <= totalH) ? bandHeight : (totalH - yStart);
+        final band = BytesBuilder();
+        band.add([
+          0x1D, 0x76, 0x30, 0x00,
+          bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF,
+          rows & 0xFF, (rows >> 8) & 0xFF,
+        ]);
+        for (int dy = 0; dy < rows; dy++) {
+          final int yy = yStart + dy;
+          for (int bx = 0; bx < bytesPerRow; bx++) {
+            int b = 0;
+            for (int bit = 0; bit < 8; bit++) {
+              if (mono[yy * widthPx + (bx * 8 + bit)] == 1) b |= (1 << (7 - bit));
+            }
+            band.addByte(b);
+          }
+        }
+        packets.add(band.toBytes());
+      }
+    } else if (mode == 'bitmap_raw_gs_v0_full') {
+      // Single full-frame GS v 0 header (chunked safely on send)
+      final full = BytesBuilder();
+      full.add([
+        0x1D, 0x76, 0x30, 0x00,
+        bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF,
+        totalH & 0xFF, (totalH >> 8) & 0xFF,
+      ]);
+      for (int yy = 0; yy < totalH; yy++) {
+        for (int bx = 0; bx < bytesPerRow; bx++) {
+          int b = 0;
+          for (int bit = 0; bit < 8; bit++) {
+            if (isBlack(bx * 8 + bit, yy)) b |= (1 << (7 - bit));
+          }
+          full.addByte(b);
+        }
+      }
+      packets.add(full.toBytes());
     } else {
       // GS v 0 raster (1-row ultra-safe mode OR configurable tiny bands)
       final int bandHeight = (mode == 'raster_gs_v0_1row') ? 1 : _printer.btBandHeight.clamp(4, 24);
@@ -3401,6 +3505,16 @@ class _PosHomePageState extends State<PosHomePage> {
                               selected: _printer.btPrintMode == 'raster_esc_star_8',
                               onSelected: (_) => update(() => _printer.btPrintMode = 'raster_esc_star_8'),
                             ),
+                            ChoiceChip(
+                              label: const Text('Bitmap เต็มใบ (Full GS v 0)'),
+                              selected: _printer.btPrintMode == 'bitmap_raw_gs_v0_full',
+                              onSelected: (_) => update(() => _printer.btPrintMode = 'bitmap_raw_gs_v0_full'),
+                            ),
+                            ChoiceChip(
+                              label: const Text('Bitmap ไล่เฉด (Dither)'),
+                              selected: _printer.btPrintMode == 'bitmap_dither_gs_v0',
+                              onSelected: (_) => update(() => _printer.btPrintMode = 'bitmap_dither_gs_v0'),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 8),
@@ -3467,8 +3581,129 @@ class _PosHomePageState extends State<PosHomePage> {
                         const SizedBox(height: 6),
                         ExpansionTile(
                           tilePadding: EdgeInsets.zero,
-                          title: const Text('ตั้งค่าภาษาไทย & การส่งข้อมูลขั้นสูง', style: TextStyle(fontSize: 13)),
+                          title: const Text('ตั้งค่าภาษาไทย, แบบอักษร, ความไว & ภาพ Bitmap/Raster', style: TextStyle(fontSize: 13)),
                           children: [
+                            Row(
+                              children: [
+                                Text('ความไวในการพิมพ์: ระดับ ${_printer.btPrintSpeed}/5', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                                Expanded(
+                                  child: Slider(
+                                    min: 1,
+                                    max: 5,
+                                    divisions: 4,
+                                    value: _printer.btPrintSpeed.toDouble().clamp(1, 5),
+                                    onChanged: (v) => update(() {
+                                      final sp = v.round();
+                                      _printer.btPrintSpeed = sp;
+                                      if (sp == 1) {
+                                        _printer.btChunkSize = 64;
+                                        _printer.btChunkDelayMs = 60;
+                                        _printer.btBandDelayMs = 100;
+                                        _printer.btRetryCount = 3;
+                                      } else if (sp == 2) {
+                                        _printer.btChunkSize = 64;
+                                        _printer.btChunkDelayMs = 35;
+                                        _printer.btBandDelayMs = 60;
+                                        _printer.btRetryCount = 3;
+                                      } else if (sp == 3) {
+                                        _printer.btChunkSize = 128;
+                                        _printer.btChunkDelayMs = 25;
+                                        _printer.btBandDelayMs = 45;
+                                        _printer.btRetryCount = 2;
+                                      } else if (sp == 4) {
+                                        _printer.btChunkSize = 256;
+                                        _printer.btChunkDelayMs = 15;
+                                        _printer.btBandDelayMs = 25;
+                                        _printer.btRetryCount = 2;
+                                      } else {
+                                        _printer.btChunkSize = 512;
+                                        _printer.btChunkDelayMs = 10;
+                                        _printer.btBandDelayMs = 15;
+                                        _printer.btRetryCount = 1;
+                                      }
+                                    }),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                const Text('แบบอักษรไทย (ภาพ): ', style: TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 4,
+                                    children: [('sans', 'ปกติ'), ('bold', 'หนาทั้งบิล'), ('serif', 'มีหัว'), ('mono', 'เท่ากัน')]
+                                        .map((e) => ChoiceChip(
+                                              label: Text(e.$2, style: const TextStyle(fontSize: 11)),
+                                              visualDensity: VisualDensity.compact,
+                                              selected: _printer.btFontStyle == e.$1,
+                                              onSelected: (_) => update(() => _printer.btFontStyle = e.$1),
+                                            ))
+                                        .toList(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                Text('ขนาดหัวบิลเพิ่ม: +${_printer.btHeaderSizeDelta.round()} px', style: const TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Slider(
+                                    min: 0,
+                                    max: 14,
+                                    divisions: 14,
+                                    value: _printer.btHeaderSizeDelta.clamp(0, 14),
+                                    onChanged: (v) => update(() => _printer.btHeaderSizeDelta = v),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                Text('ระยะห่างบรรทัด: ${_printer.btLineHeight.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Slider(
+                                    min: 1.0,
+                                    max: 1.8,
+                                    divisions: 8,
+                                    value: _printer.btLineHeight.clamp(1.0, 1.8),
+                                    onChanged: (v) => update(() => _printer.btLineHeight = v),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                Text('ขอบซ้าย-ขวา: ${_printer.btPaddingX.round()} px', style: const TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Slider(
+                                    min: 0,
+                                    max: 24,
+                                    divisions: 12,
+                                    value: _printer.btPaddingX.clamp(0, 24),
+                                    onChanged: (v) => update(() => _printer.btPaddingX = v),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              children: [
+                                const Text('กว้างภาพ (px): ', style: TextStyle(fontSize: 12)),
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 4,
+                                    children: [(0, 'Auto'), (320, '320'), (360, '360'), (384, '384'), (408, '408'), (512, '512'), (576, '576')]
+                                        .map((e) => ChoiceChip(
+                                              label: Text(e.$2, style: const TextStyle(fontSize: 11)),
+                                              visualDensity: VisualDensity.compact,
+                                              selected: _printer.btCustomWidthPx == e.$1,
+                                              onSelected: (_) => update(() => _printer.btCustomWidthPx = e.$1),
+                                            ))
+                                        .toList(),
+                                  ),
+                                ),
+                              ],
+                            ),
                             Row(
                               children: [
                                 const Text('Code Page ไทย: ', style: TextStyle(fontSize: 12)),
