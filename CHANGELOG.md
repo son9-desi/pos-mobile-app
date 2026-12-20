@@ -1,3 +1,2 @@
-- แยกช่องทางปล่อยอัปเดตไปที่ repo สาธารณะ son9-desi/pos-mobile-releases (แสดงเฉพาะไฟล์ .apk และบันทึกเวอร์ชัน ไม่มีโค้ด)
-- อัปเดต GitHub Actions ให้ส่งไฟล์ .apk ข้ามไปยัง pos-mobile-releases ผ่าน Secret RELEASE_REPO_TOKEN
-- ปรับระยะเวลาเก็บ artifact ในหน้า Actions เป็น 7 วัน (ประหยัดพื้นที่กรณีตั้ง repo โค้ดเป็น Private)
+- อัปเดตโลโก้แอป ThaiPOS เวอร์ชันใหม่ (ดีไซน์กระจกโทนฟ้า–น้ำเงิน–ม่วง พร้อม Adaptive Icon แยกพื้นหลัง/ด้านหน้า)
+- อัปเดตไฟล์โลโก้ครบทั้ง 5 ไฟล์ใน assets/icon/ (app_icon_1024, app_icon_rounded_1024, adaptive_background_1024, adaptive_foreground_1024, pos_logo_final.svg)
