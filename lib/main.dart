@@ -19,7 +19,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:workmanager/workmanager.dart';
 
-const String kGithubRepo = 'son9-desi/pos-mobile-app';
+const String kGithubRepo = 'son9-desi/pos-mobile-releases';
 
 const String kBgUpdateTask = 'thaipos_bg_update_check';
 const String kBgDailyClosingTask = 'thaipos_daily_closing';

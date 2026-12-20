@@ -1,3 +1,3 @@
-- อัปเดตโลโก้แอป ThaiPOS ใหม่ทั้งหมด (รองรับ Android Adaptive Icon แบบพื้นหลัง + ไอคอนด้านหน้า)
-- เพิ่มไฟล์ assets/icon/ และตั้งค่า flutter_launcher_icons ใน pubspec.yaml + ขั้นตอนสร้างไอคอนอัตโนมัติใน GitHub Actions
-- แสดงโลโก้ใหม่ในหน้าเวอร์ชันแอป (แท็บสรุปยอด)
+- แยกช่องทางปล่อยอัปเดตไปที่ repo สาธารณะ son9-desi/pos-mobile-releases (แสดงเฉพาะไฟล์ .apk และบันทึกเวอร์ชัน ไม่มีโค้ด)
+- อัปเดต GitHub Actions ให้ส่งไฟล์ .apk ข้ามไปยัง pos-mobile-releases ผ่าน Secret RELEASE_REPO_TOKEN
+- ปรับระยะเวลาเก็บ artifact ในหน้า Actions เป็น 7 วัน (ประหยัดพื้นที่กรณีตั้ง repo โค้ดเป็น Private)
