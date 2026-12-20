@@ -186,6 +186,14 @@ class SaleOrder {
   final String paymentMethod; // 'cash' | 'promptpay'
   final double cashReceived;
   final double change;
+  // Phase 1 fields (backward-compatible)
+  final String orderType; // 'dine_in' | 'takeaway' | 'delivery'
+  final String tableNo;
+  final double serviceCharge;
+  final double vatAmount;
+  final String memberName;
+  final String memberPhone;
+  final int pointsEarned;
 
   SaleOrder({
     required this.id,
@@ -198,7 +206,25 @@ class SaleOrder {
     required this.paymentMethod,
     required this.cashReceived,
     required this.change,
+    this.orderType = 'takeaway',
+    this.tableNo = '',
+    this.serviceCharge = 0,
+    this.vatAmount = 0,
+    this.memberName = '',
+    this.memberPhone = '',
+    this.pointsEarned = 0,
   });
+
+  String get orderTypeLabel {
+    switch (orderType) {
+      case 'dine_in':
+        return tableNo.isNotEmpty ? 'ทานที่ร้าน (โต๊ะ $tableNo)' : 'ทานที่ร้าน';
+      case 'delivery':
+        return 'เดลิเวอรี่';
+      default:
+        return 'ซื้อกลับบ้าน';
+    }
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -211,6 +237,13 @@ class SaleOrder {
         'paymentMethod': paymentMethod,
         'cashReceived': cashReceived,
         'change': change,
+        'orderType': orderType,
+        'tableNo': tableNo,
+        'serviceCharge': serviceCharge,
+        'vatAmount': vatAmount,
+        'memberName': memberName,
+        'memberPhone': memberPhone,
+        'pointsEarned': pointsEarned,
       };
 
   factory SaleOrder.fromJson(Map<String, dynamic> json) => SaleOrder(
@@ -226,6 +259,121 @@ class SaleOrder {
         paymentMethod: json['paymentMethod'] as String,
         cashReceived: (json['cashReceived'] as num).toDouble(),
         change: (json['change'] as num).toDouble(),
+        orderType: (json['orderType'] as String?) ?? 'takeaway',
+        tableNo: (json['tableNo'] as String?) ?? '',
+        serviceCharge: (json['serviceCharge'] as num?)?.toDouble() ?? 0,
+        vatAmount: (json['vatAmount'] as num?)?.toDouble() ?? 0,
+        memberName: (json['memberName'] as String?) ?? '',
+        memberPhone: (json['memberPhone'] as String?) ?? '',
+        pointsEarned: (json['pointsEarned'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class ExpenseRecord {
+  final String id;
+  final String title;
+  final String category;
+  final double amount;
+  final DateTime createdAt;
+
+  ExpenseRecord({
+    required this.id,
+    required this.title,
+    required this.category,
+    required this.amount,
+    required this.createdAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'category': category,
+        'amount': amount,
+        'createdAt': createdAt.toIso8601String(),
+      };
+
+  factory ExpenseRecord.fromJson(Map<String, dynamic> json) => ExpenseRecord(
+        id: json['id'] as String,
+        title: json['title'] as String,
+        category: (json['category'] as String?) ?? 'ทั่วไป',
+        amount: (json['amount'] as num).toDouble(),
+        createdAt: DateTime.parse(json['createdAt'] as String),
+      );
+}
+
+class MemberCustomer {
+  final String id;
+  String name;
+  String phone;
+  int points;
+
+  MemberCustomer({
+    required this.id,
+    required this.name,
+    required this.phone,
+    this.points = 0,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'phone': phone,
+        'points': points,
+      };
+
+  factory MemberCustomer.fromJson(Map<String, dynamic> json) => MemberCustomer(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        phone: json['phone'] as String,
+        points: (json['points'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class ShopSettings {
+  bool serviceChargeEnabled;
+  double serviceChargePercent;
+  bool vatEnabled;
+  double vatPercent;
+  bool vatIncluded;
+  int bahtPerPoint;
+  bool roleLockEnabled;
+  String adminPin;
+  bool isCashierMode;
+
+  ShopSettings({
+    this.serviceChargeEnabled = false,
+    this.serviceChargePercent = 10.0,
+    this.vatEnabled = false,
+    this.vatPercent = 7.0,
+    this.vatIncluded = true,
+    this.bahtPerPoint = 20,
+    this.roleLockEnabled = false,
+    this.adminPin = '1234',
+    this.isCashierMode = false,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'serviceChargeEnabled': serviceChargeEnabled,
+        'serviceChargePercent': serviceChargePercent,
+        'vatEnabled': vatEnabled,
+        'vatPercent': vatPercent,
+        'vatIncluded': vatIncluded,
+        'bahtPerPoint': bahtPerPoint,
+        'roleLockEnabled': roleLockEnabled,
+        'adminPin': adminPin,
+        'isCashierMode': isCashierMode,
+      };
+
+  factory ShopSettings.fromJson(Map<String, dynamic> json) => ShopSettings(
+        serviceChargeEnabled: (json['serviceChargeEnabled'] as bool?) ?? false,
+        serviceChargePercent: (json['serviceChargePercent'] as num?)?.toDouble() ?? 10.0,
+        vatEnabled: (json['vatEnabled'] as bool?) ?? false,
+        vatPercent: (json['vatPercent'] as num?)?.toDouble() ?? 7.0,
+        vatIncluded: (json['vatIncluded'] as bool?) ?? true,
+        bahtPerPoint: (json['bahtPerPoint'] as num?)?.toInt() ?? 20,
+        roleLockEnabled: (json['roleLockEnabled'] as bool?) ?? false,
+        adminPin: (json['adminPin'] as String?) ?? '1234',
+        isCashierMode: (json['isCashierMode'] as bool?) ?? false,
       );
 }
 
@@ -505,6 +653,9 @@ class _PosHomePageState extends State<PosHomePage> {
   static const String _ordersKey = 'pos_orders_v1';
   static const String _toppingsKey = 'pos_toppings_v1';
   static const String _printerKey = 'pos_printer_v1';
+  static const String _expensesKey = 'pos_expenses_v1';
+  static const String _membersKey = 'pos_members_v1';
+  static const String _shopKey = 'pos_shop_v1';
 
   final ImagePicker _picker = ImagePicker();
 
@@ -524,6 +675,12 @@ class _PosHomePageState extends State<PosHomePage> {
   List<CartItem> _cart = [];
   List<SaleOrder> _orders = [];
   PrinterSettings _printer = PrinterSettings();
+  ShopSettings _shop = ShopSettings();
+  List<ExpenseRecord> _expenses = [];
+  List<MemberCustomer> _members = [];
+  String _orderType = 'takeaway'; // 'dine_in' | 'takeaway' | 'delivery'
+  String _tableNo = '';
+  MemberCustomer? _selectedMember;
   bool _loading = true;
 
   @override
@@ -558,6 +715,9 @@ class _PosHomePageState extends State<PosHomePage> {
     final orderRaw = prefs.getString(_ordersKey);
     final toppingRaw = prefs.getString(_toppingsKey);
     final printerRaw = prefs.getString(_printerKey);
+    final expenseRaw = prefs.getString(_expensesKey);
+    final memberRaw = prefs.getString(_membersKey);
+    final shopRaw = prefs.getString(_shopKey);
 
     setState(() {
       if (prodRaw != null) {
@@ -582,6 +742,17 @@ class _PosHomePageState extends State<PosHomePage> {
       if (printerRaw != null) {
         _printer = PrinterSettings.fromJson(jsonDecode(printerRaw) as Map<String, dynamic>);
       }
+      if (expenseRaw != null) {
+        final decoded = jsonDecode(expenseRaw) as List<dynamic>;
+        _expenses = decoded.map((e) => ExpenseRecord.fromJson(e as Map<String, dynamic>)).toList();
+      }
+      if (memberRaw != null) {
+        final decoded = jsonDecode(memberRaw) as List<dynamic>;
+        _members = decoded.map((e) => MemberCustomer.fromJson(e as Map<String, dynamic>)).toList();
+      }
+      if (shopRaw != null) {
+        _shop = ShopSettings.fromJson(jsonDecode(shopRaw) as Map<String, dynamic>);
+      }
       _loading = false;
     });
   }
@@ -605,6 +776,23 @@ class _PosHomePageState extends State<PosHomePage> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_printerKey, jsonEncode(_printer.toJson()));
   }
+
+  Future<void> _saveExpenses() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_expensesKey, jsonEncode(_expenses.map((e) => e.toJson()).toList()));
+  }
+
+  Future<void> _saveMembers() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_membersKey, jsonEncode(_members.map((e) => e.toJson()).toList()));
+  }
+
+  Future<void> _saveShop() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_shopKey, jsonEncode(_shop.toJson()));
+  }
+
+  bool get _isLockedCashier => _shop.roleLockEnabled && _shop.isCashierMode;
 
   Future<void> _cleanupOldUpdateFiles() async {
     try {
@@ -918,7 +1106,18 @@ class _PosHomePageState extends State<PosHomePage> {
 
   int get _cartCount => _cart.fold(0, (sum, item) => sum + item.qty);
   double get _cartSubtotal => _cart.fold(0.0, (sum, item) => sum + item.subtotal);
-  double get _cartTotal => (_cartSubtotal - _discount).clamp(0, double.infinity);
+  double get _cartAfterDiscount => (_cartSubtotal - _discount).clamp(0, double.infinity);
+  double get _cartServiceCharge => _shop.serviceChargeEnabled
+      ? _cartAfterDiscount * (_shop.serviceChargePercent / 100.0)
+      : 0.0;
+  double get _cartVat {
+    if (!_shop.vatEnabled) return 0.0;
+    final base = _cartAfterDiscount + _cartServiceCharge;
+    return _shop.vatIncluded
+        ? (base * _shop.vatPercent / (100.0 + _shop.vatPercent))
+        : (base * (_shop.vatPercent / 100.0));
+  }
+  double get _cartTotal => _cartAfterDiscount + _cartServiceCharge + (_shop.vatEnabled && !_shop.vatIncluded ? _cartVat : 0.0);
 
   void _addCartLine({
     required Product product,
@@ -1494,6 +1693,9 @@ class _PosHomePageState extends State<PosHomePage> {
         .toList();
     final totalCost = _cart.fold(0.0, (sum, c) => sum + c.totalCost);
 
+    final int ptsEarned = (_selectedMember != null && _shop.bahtPerPoint > 0)
+        ? (_cartTotal ~/ _shop.bahtPerPoint)
+        : 0;
     final order = SaleOrder(
       id: orderId,
       createdAt: now,
@@ -1505,6 +1707,13 @@ class _PosHomePageState extends State<PosHomePage> {
       paymentMethod: method,
       cashReceived: cashReceived,
       change: change,
+      orderType: _orderType,
+      tableNo: _orderType == 'dine_in' ? _tableNo : '',
+      serviceCharge: _cartServiceCharge,
+      vatAmount: _cartVat,
+      memberName: _selectedMember?.name ?? '',
+      memberPhone: _selectedMember?.phone ?? '',
+      pointsEarned: ptsEarned,
     );
 
     setState(() {
@@ -1514,13 +1723,20 @@ class _PosHomePageState extends State<PosHomePage> {
           _products[idx].stock = (_products[idx].stock - item.qty).clamp(0, 999999);
         }
       }
+      if (_selectedMember != null && ptsEarned > 0) {
+        final mIdx = _members.indexWhere((m) => m.id == _selectedMember!.id);
+        if (mIdx >= 0) _members[mIdx].points += ptsEarned;
+      }
       _orders.insert(0, order);
       _cart.clear();
       _discount = 0;
+      _tableNo = '';
+      _selectedMember = null;
     });
 
     await _saveProducts();
     await _saveOrders();
+    if (ptsEarned > 0) await _saveMembers();
 
     if (mounted) {
       _showReceiptPreviewDialog(order);
@@ -2221,6 +2437,10 @@ class _PosHomePageState extends State<PosHomePage> {
     if (_printer.showDateTime) {
       line(useTis620 ? 'วันที่: ${formatDateTime(order.createdAt)}' : 'Date: ${formatDateTime(order.createdAt)}');
     }
+    line(useTis620 ? 'ประเภท: ${order.orderTypeLabel}' : 'Type: ${order.orderType}');
+    if (order.memberName.isNotEmpty) {
+      line(useTis620 ? 'สมาชิก: ${order.memberName} (+${order.pointsEarned} แต้ม)' : 'Member: +${order.pointsEarned} pts');
+    }
     line(sep);
 
     for (final it in order.items) {
@@ -2238,6 +2458,12 @@ class _PosHomePageState extends State<PosHomePage> {
     line(twoCol(useTis620 ? 'รวม' : 'Subtotal', formatBaht(order.subtotal)));
     if (order.discount > 0) {
       line(twoCol(useTis620 ? 'ส่วนลด' : 'Discount', '-${formatBaht(order.discount)}'));
+    }
+    if (order.serviceCharge > 0) {
+      line(twoCol(useTis620 ? 'ค่าบริการ' : 'Service', formatBaht(order.serviceCharge)));
+    }
+    if (order.vatAmount > 0) {
+      line(twoCol(useTis620 ? 'VAT' : 'VAT', formatBaht(order.vatAmount)));
     }
     // Double-size text is twice as wide -> use half column count when enabled
     final int totalCols = _printer.btBoldHeaderTotal ? (cols ~/ 2).clamp(12, cols) : cols;
@@ -2388,6 +2614,10 @@ class _PosHomePageState extends State<PosHomePage> {
 
     if (_printer.showOrderId) addText('บิล: ${order.id}', bold: true);
     if (_printer.showDateTime) addText('วันที่: ${formatDateTime(order.createdAt)}', size: (baseFs - 2).clamp(12.0, 34.0));
+    addText('ประเภท: ${order.orderTypeLabel}', size: (baseFs - 2).clamp(12.0, 34.0), bold: true);
+    if (order.memberName.isNotEmpty) {
+      addText('สมาชิก: ${order.memberName} (+${order.pointsEarned} แต้ม)', size: (baseFs - 2).clamp(12.0, 34.0));
+    }
     addDivider();
 
     for (final it in order.items) {
@@ -2404,6 +2634,12 @@ class _PosHomePageState extends State<PosHomePage> {
     addRow('รวม', formatBaht(order.subtotal));
     if (order.discount > 0) {
       addRow('ส่วนลด', '-${formatBaht(order.discount)}');
+    }
+    if (order.serviceCharge > 0) {
+      addRow('ค่าบริการ', formatBaht(order.serviceCharge));
+    }
+    if (order.vatAmount > 0) {
+      addRow('VAT', formatBaht(order.vatAmount));
     }
     addRow('ยอดสุทธิ', formatBaht(order.total), size: baseFs + (headerDelta * 0.65), bold: true);
 
@@ -2768,6 +3004,7 @@ class _PosHomePageState extends State<PosHomePage> {
       _addTextLine(packets, useTis ? 'บิล: ${order.id}' : 'Order: ${order.id}',
           useTis620: useTis, bold: true, doubleSize: true);
       _addTextLine(packets, formatDateTime(order.createdAt), useTis620: useTis);
+      _addTextLine(packets, useTis ? order.orderTypeLabel : order.orderType, useTis620: useTis, threePass: is3Pass, bold: true);
       _addTextLine(packets, '-' * cols, useTis620: useTis);
 
       for (final it in order.items) {
@@ -3227,6 +3464,42 @@ class _PosHomePageState extends State<PosHomePage> {
           ),
         ),
         SizedBox(
+          height: 40,
+          child: ListView(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            scrollDirection: Axis.horizontal,
+            children: [
+              ChoiceChip(
+                visualDensity: VisualDensity.compact,
+                label: const Text('กลับบ้าน', style: TextStyle(fontSize: 12)),
+                selected: _orderType == 'takeaway',
+                onSelected: (_) => setState(() => _orderType = 'takeaway'),
+              ),
+              const SizedBox(width: 6),
+              ChoiceChip(
+                visualDensity: VisualDensity.compact,
+                label: Text(_tableNo.isNotEmpty && _orderType == 'dine_in' ? 'โต๊ะ $_tableNo' : 'ทานที่ร้าน', style: const TextStyle(fontSize: 12)),
+                selected: _orderType == 'dine_in',
+                onSelected: (_) => _showTablePickerDialog(),
+              ),
+              const SizedBox(width: 6),
+              ChoiceChip(
+                visualDensity: VisualDensity.compact,
+                label: const Text('เดลิเวอรี่', style: TextStyle(fontSize: 12)),
+                selected: _orderType == 'delivery',
+                onSelected: (_) => setState(() => _orderType = 'delivery'),
+              ),
+              const SizedBox(width: 8),
+              ActionChip(
+                visualDensity: VisualDensity.compact,
+                avatar: const Icon(Icons.person_outline, size: 16),
+                label: Text(_selectedMember != null ? '${_selectedMember!.name} (${_selectedMember!.points})' : 'สมาชิก', style: const TextStyle(fontSize: 12)),
+                onPressed: () => _showMemberPickerDialog(forCheckout: true),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(
           height: 44,
           child: ListView.separated(
             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -3402,26 +3675,271 @@ class _PosHomePageState extends State<PosHomePage> {
     );
   }
 
+  Future<void> _showAddExpenseDialog() async {
+    final titleCtrl = TextEditingController();
+    final amountCtrl = TextEditingController();
+    String category = 'วัตถุดิบ';
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('บันทึกรายจ่ายร้าน'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'รายการ เช่น ค่าน้ำแข็ง, ค่าเมล็ดกาแฟ')),
+              const SizedBox(height: 8),
+              TextField(controller: amountCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'จำนวนเงิน (บาท)')),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                value: category,
+                decoration: const InputDecoration(labelText: 'หมวดหมู่'),
+                items: ['วัตถุดิบ', 'น้ำ/ไฟ/เน็ต', 'ค่าแรง', 'บรรจุภัณฑ์', 'ทั่วไป']
+                    .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                    .toList(),
+                onChanged: (v) => setDlg(() => category = v ?? 'วัตถุดิบ'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ยกเลิก')),
+            FilledButton(
+              onPressed: () async {
+                final t = titleCtrl.text.trim();
+                final amt = double.tryParse(amountCtrl.text.trim()) ?? 0;
+                if (t.isEmpty || amt <= 0) return;
+                setState(() {
+                  _expenses.insert(
+                    0,
+                    ExpenseRecord(
+                      id: 'EXP-${DateTime.now().millisecondsSinceEpoch}',
+                      title: t,
+                      category: category,
+                      amount: amt,
+                      createdAt: DateTime.now(),
+                    ),
+                  );
+                });
+                await _saveExpenses();
+                if (ctx.mounted) Navigator.pop(ctx);
+                _toast('บันทึกรายจ่าย "$t" แล้ว');
+              },
+              child: const Text('บันทึก'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showMemberPickerDialog({bool forCheckout = false}) async {
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(forCheckout ? 'เลือกสมาชิกสะสมแต้ม' : 'จัดการสมาชิก / แต้มสะสม', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(child: TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'ชื่อ', isDense: true, border: OutlineInputBorder()))),
+                const SizedBox(width: 8),
+                Expanded(child: TextField(controller: phoneCtrl, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'เบอร์โทร', isDense: true, border: OutlineInputBorder()))),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () async {
+                    final n = nameCtrl.text.trim();
+                    final p = phoneCtrl.text.trim();
+                    if (n.isEmpty || p.isEmpty) return;
+                    final m = MemberCustomer(id: 'M-${DateTime.now().millisecondsSinceEpoch}', name: n, phone: p);
+                    setState(() {
+                      _members.insert(0, m);
+                      if (forCheckout) _selectedMember = m;
+                    });
+                    await _saveMembers();
+                    nameCtrl.clear();
+                    phoneCtrl.clear();
+                    if (forCheckout && ctx.mounted) Navigator.pop(ctx);
+                  },
+                  child: const Text('เพิ่ม'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (_members.isEmpty)
+              const Padding(padding: EdgeInsets.all(16), child: Text('ยังไม่มีสมาชิก', textAlign: TextAlign.center, style: TextStyle(color: Colors.black54)))
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 260),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: _members.length,
+                  itemBuilder: (_, i) {
+                    final m = _members[i];
+                    return ListTile(
+                      dense: true,
+                      leading: const CircleAvatar(child: Icon(Icons.person, size: 18)),
+                      title: Text(m.name),
+                      subtitle: Text('${m.phone} • ${m.points} แต้ม'),
+                      trailing: forCheckout
+                          ? FilledButton(
+                              onPressed: () {
+                                setState(() => _selectedMember = m);
+                                Navigator.pop(ctx);
+                              },
+                              child: const Text('เลือก'),
+                            )
+                          : IconButton(
+                              icon: const Icon(Icons.delete_outline, color: Colors.red),
+                              onPressed: () async {
+                                setState(() => _members.removeAt(i));
+                                await _saveMembers();
+                                if (ctx.mounted) Navigator.pop(ctx);
+                              },
+                            ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showTablePickerDialog() async {
+    final customCtrl = TextEditingController(text: _tableNo);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('เลือกเลขโต๊ะ (ทานที่ร้าน)'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: List.generate(12, (i) {
+                final t = 'T${i + 1}';
+                return ChoiceChip(
+                  label: Text(t),
+                  selected: _tableNo == t,
+                  onSelected: (_) {
+                    setState(() {
+                      _orderType = 'dine_in';
+                      _tableNo = t;
+                    });
+                    Navigator.pop(ctx);
+                  },
+                );
+              }),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: customCtrl,
+              decoration: const InputDecoration(labelText: 'หรือพิมพ์เลขโต๊ะเอง', isDense: true, border: OutlineInputBorder()),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ยกเลิก')),
+          FilledButton(
+            onPressed: () {
+              setState(() {
+                _orderType = 'dine_in';
+                _tableNo = customCtrl.text.trim();
+              });
+              Navigator.pop(ctx);
+            },
+            child: const Text('ตกลง'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _promptAdminUnlock() async {
+    final pinCtrl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('ใส่รหัส PIN เจ้าของร้าน'),
+        content: TextField(
+          controller: pinCtrl,
+          obscureText: true,
+          keyboardType: TextInputType.number,
+          maxLength: 6,
+          decoration: const InputDecoration(labelText: 'PIN (ค่าเริ่มต้น 1234)', border: OutlineInputBorder()),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ยกเลิก')),
+          FilledButton(
+            onPressed: () async {
+              if (pinCtrl.text.trim() == _shop.adminPin) {
+                setState(() => _shop.isCashierMode = false);
+                await _saveShop();
+                if (ctx.mounted) Navigator.pop(ctx);
+                _toast('ปลดล็อกโหมดเจ้าของร้านแล้ว');
+              } else {
+                _toast('รหัส PIN ไม่ถูกต้อง');
+              }
+            },
+            child: const Text('ปลดล็อก'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildDashboardTab() {
+    if (_isLockedCashier) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.lock_outline, size: 56, color: Colors.black38),
+              const SizedBox(height: 12),
+              const Text('อยู่ในโหมดพนักงานขาย', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 6),
+              const Text('กรุณาใส่รหัส PIN เจ้าของร้านเพื่อดูยอดกำไรและตั้งค่าร้าน', textAlign: TextAlign.center, style: TextStyle(color: Colors.black54)),
+              const SizedBox(height: 16),
+              FilledButton.icon(onPressed: _promptAdminUnlock, icon: const Icon(Icons.lock_open), label: const Text('ปลดล็อกด้วย PIN')),
+            ],
+          ),
+        ),
+      );
+    }
+
     final totalRevenue = _orders.fold(0.0, (s, o) => s + o.total);
     final totalCost = _orders.fold(0.0, (s, o) => s + o.totalCost);
-    final totalProfit = totalRevenue - totalCost;
+    final totalExpenses = _expenses.fold(0.0, (s, e) => s + e.amount);
+    final grossProfit = totalRevenue - totalCost;
+    final netProfit = grossProfit - totalExpenses;
     final cashTotal = _orders.where((o) => o.paymentMethod == 'cash').fold(0.0, (s, o) => s + o.total);
     final qrTotal = _orders.where((o) => o.paymentMethod == 'promptpay').fold(0.0, (s, o) => s + o.total);
+    final lowStockProducts = _products.where((p) => p.stock <= 5).toList();
 
     Widget statCard(String title, String value, IconData icon, Color color) {
       return Card(
         margin: EdgeInsets.zero,
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Icon(icon, color: color),
-              const SizedBox(height: 8),
-              Text(title, style: const TextStyle(color: Colors.black54, fontSize: 13)),
+              const SizedBox(height: 6),
+              Text(title, style: const TextStyle(color: Colors.black54, fontSize: 12)),
               const SizedBox(height: 4),
-              Text(value, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+              Text(value, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             ],
           ),
         ),
@@ -3437,35 +3955,205 @@ class _PosHomePageState extends State<PosHomePage> {
           physics: const NeverScrollableScrollPhysics(),
           crossAxisSpacing: 10,
           mainAxisSpacing: 10,
-          childAspectRatio: 1.25,
+          childAspectRatio: 1.35,
           children: [
             statCard('ยอดขายรวม', formatBaht(totalRevenue), Icons.attach_money, const Color(0xFF059669)),
+            statCard('กำไรสุทธิจริง', formatBaht(netProfit), Icons.trending_up, netProfit >= 0 ? const Color(0xFF7C3AED) : Colors.red),
+            statCard('รายจ่ายร้าน', formatBaht(totalExpenses), Icons.money_off, const Color(0xFFDC2626)),
             statCard('จำนวนบิล', '${_orders.length} บิล', Icons.receipt_long, const Color(0xFF2563EB)),
-            statCard('กำไรเบื้องต้น', formatBaht(totalProfit), Icons.trending_up, const Color(0xFF7C3AED)),
-            statCard('เฉลี่ยต่อบิล', formatBaht(_orders.isEmpty ? 0 : totalRevenue / _orders.length), Icons.analytics_outlined, const Color(0xFFD97706)),
           ],
+        ),
+        if (lowStockProducts.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Card(
+            color: const Color(0xFFFFF7ED),
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.warning_amber_rounded, color: Color(0xFFEA580C)),
+                      const SizedBox(width: 6),
+                      Text('สินค้าใกล้หมด (${lowStockProducts.length} รายการ)', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF9A3412))),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ...lowStockProducts.map((p) => ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text('${p.emoji} ${p.name}'),
+                        subtitle: Text('คงเหลือ ${p.stock} ชิ้น'),
+                        trailing: TextButton(
+                          onPressed: () async {
+                            setState(() => p.stock += 10);
+                            await _saveProducts();
+                            _toast('เติมสต็อก ${p.name} +10 แล้ว');
+                          },
+                          child: const Text('+10'),
+                        ),
+                      )),
+                ],
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('ยอดแยกตามช่องทางชำระเงิน', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                const SizedBox(height: 10),
+                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('เงินสด'), Text(formatBaht(cashTotal), style: const TextStyle(fontWeight: FontWeight.bold))]),
+                const SizedBox(height: 4),
+                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('โอน / พร้อมเพย์'), Text(formatBaht(qrTotal), style: const TextStyle(fontWeight: FontWeight.bold))]),
+                const Divider(height: 16),
+                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('กำไรเบื้องต้น (ก่อนหักรายจ่าย)'), Text(formatBaht(grossProfit), style: const TextStyle(fontWeight: FontWeight.w600))]),
+              ],
+            ),
+          ),
         ),
         const SizedBox(height: 12),
         Card(
           margin: EdgeInsets.zero,
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('ยอดแยกตามช่องทางชำระเงิน', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                const SizedBox(height: 12),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [const Text('เงินสด'), Text(formatBaht(cashTotal), style: const TextStyle(fontWeight: FontWeight.bold))],
+                  children: [
+                    const Text('รายรับ–รายจ่ายร้าน', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+                      onPressed: _showAddExpenseDialog,
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text('บันทึกรายจ่าย'),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 6),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [const Text('โอน / พร้อมเพย์'), Text(formatBaht(qrTotal), style: const TextStyle(fontWeight: FontWeight.bold))],
-                ),
+                if (_expenses.isEmpty)
+                  const Text('ยังไม่มีรายการรายจ่าย', style: TextStyle(color: Colors.black54, fontSize: 13))
+                else
+                  ..._expenses.take(8).map((e) => ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(e.title),
+                        subtitle: Text('${e.category} • ${formatDateTime(e.createdAt)}'),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('-${formatBaht(e.amount)}', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                            IconButton(
+                              icon: const Icon(Icons.close, size: 16),
+                              onPressed: () async {
+                                setState(() => _expenses.removeWhere((x) => x.id == e.id));
+                                await _saveExpenses();
+                              },
+                            ),
+                          ],
+                        ),
+                      )),
               ],
             ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          margin: EdgeInsets.zero,
+          child: ListTile(
+            leading: const Icon(Icons.people_outline, color: Color(0xFF059669)),
+            title: Text('สมาชิก & แต้มสะสม (${_members.length} คน)'),
+            subtitle: Text('อัตรา: ${_shop.bahtPerPoint} บาท = 1 แต้ม'),
+            trailing: TextButton(onPressed: () => _showMemberPickerDialog(forCheckout: false), child: const Text('จัดการ')),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          margin: EdgeInsets.zero,
+          child: ExpansionTile(
+            leading: const Icon(Icons.settings_outlined, color: Color(0xFF059669)),
+            title: const Text('ตั้งค่าภาษี (VAT), ค่าบริการ & สิทธิ์พนักงาน'),
+            children: [
+              SwitchListTile(
+                dense: true,
+                title: Text('คิดค่าบริการ (Service Charge ${_shop.serviceChargePercent.toStringAsFixed(0)}%)'),
+                value: _shop.serviceChargeEnabled,
+                onChanged: (v) async {
+                  setState(() => _shop.serviceChargeEnabled = v);
+                  await _saveShop();
+                },
+              ),
+              if (_shop.serviceChargeEnabled)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Slider(
+                    min: 0,
+                    max: 20,
+                    divisions: 20,
+                    label: '${_shop.serviceChargePercent.round()}%',
+                    value: _shop.serviceChargePercent.clamp(0, 20),
+                    onChanged: (v) async {
+                      setState(() => _shop.serviceChargePercent = v);
+                      await _saveShop();
+                    },
+                  ),
+                ),
+              SwitchListTile(
+                dense: true,
+                title: Text('คิดภาษีมูลค่าเพิ่ม (VAT ${_shop.vatPercent.toStringAsFixed(0)}%)'),
+                value: _shop.vatEnabled,
+                onChanged: (v) async {
+                  setState(() => _shop.vatEnabled = v);
+                  await _saveShop();
+                },
+              ),
+              if (_shop.vatEnabled)
+                SwitchListTile(
+                  dense: true,
+                  title: const Text('ราคารวม VAT แล้ว (VAT Included)'),
+                  value: _shop.vatIncluded,
+                  onChanged: (v) async {
+                    setState(() => _shop.vatIncluded = v);
+                    await _saveShop();
+                  },
+                ),
+              const Divider(height: 1),
+              SwitchListTile(
+                dense: true,
+                title: const Text('เปิดล็อกสิทธิ์พนักงานด้วย PIN'),
+                subtitle: Text('PIN เจ้าของร้าน: ${_shop.adminPin}'),
+                value: _shop.roleLockEnabled,
+                onChanged: (v) async {
+                  setState(() {
+                    _shop.roleLockEnabled = v;
+                    if (!v) _shop.isCashierMode = false;
+                  });
+                  await _saveShop();
+                },
+              ),
+              if (_shop.roleLockEnabled)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: FilledButton.icon(
+                    onPressed: () async {
+                      setState(() => _shop.isCashierMode = true);
+                      await _saveShop();
+                      _toast('สลับเข้าโหมดพนักงานขายแล้ว');
+                    },
+                    icon: const Icon(Icons.lock),
+                    label: const Text('สลับเข้าโหมดพนักงานขายตอนนี้'),
+                  ),
+                ),
+            ],
           ),
         ),
         const SizedBox(height: 12),
