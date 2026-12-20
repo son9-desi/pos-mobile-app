@@ -741,7 +741,7 @@ class PrinterSettings {
     this.btLineHeight = 1.25,
     this.btPaddingX = 10.0,
     this.btCustomWidthPx = 0,
-    this.btCancelChineseMode = true,
+    this.btCancelChineseMode = false,
     this.receiptLanguage = 'en',
   });
 
@@ -833,7 +833,7 @@ class PrinterSettings {
         btLineHeight: (json['btLineHeight'] as num?)?.toDouble() ?? 1.25,
         btPaddingX: (json['btPaddingX'] as num?)?.toDouble() ?? 10.0,
         btCustomWidthPx: (json['btCustomWidthPx'] as num?)?.toInt() ?? 0,
-        btCancelChineseMode: (json['btCancelChineseMode'] as bool?) ?? true,
+        btCancelChineseMode: (json['btCancelChineseMode'] as bool?) ?? false,
         receiptLanguage: (json['receiptLanguage'] as String?) ?? 'en',
       );
 }
@@ -2763,17 +2763,28 @@ class _PosHomePageState extends State<PosHomePage> {
       final List<int> chunk = bytes.sublist(i, end);
 
       bool sent = false;
+      bool lastConn = true;
       for (int attempt = 0; attempt <= maxRetries; attempt++) {
-        sent = await PrintBluetoothThermal.writeBytes(chunk);
+        lastConn = await PrintBluetoothThermal.connectionStatus;
+        if (!lastConn && _printer.bluetoothMac.isNotEmpty) {
+          lastConn = await PrintBluetoothThermal.connect(macPrinterAddress: _printer.bluetoothMac);
+          if (mounted) setState(() => _btConnected = lastConn);
+          if (lastConn) {
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+          }
+        }
+        if (lastConn) {
+          sent = await PrintBluetoothThermal.writeBytes(chunk);
+        }
         if (sent) break;
         // Backoff before retrying so tiny thermal printer buffer can drain
-        await Future<void>.delayed(Duration(milliseconds: 80 + attempt * 70));
+        await Future<void>.delayed(Duration(milliseconds: 100 + attempt * 80));
       }
       if (!sent) {
         final modeLabel = _btModeShortLabel(_printer.btPrintMode);
+        final reason = lastConn ? 'เครื่องปฏิเสธข้อมูล' : 'บลูทูธหลุดการเชื่อมต่อ';
         throw Exception(
-          'ส่งข้อมูลขาดกลางคัน ($modeLabel • ${label.isNotEmpty ? '$label • ' : ''}$end/${bytes.length} B) '
-          'ลองลดขนาดชุดข้อมูล (64B) หรือเปลี่ยนโหมดเป็น ESC * / TIS-620',
+          'ส่งข้อมูลขาดกลางคัน [$reason] ($modeLabel • ${label.isNotEmpty ? '$label • ' : ''}$end/${bytes.length} B)',
         );
       }
       if (end < bytes.length && chunkDelay > 0) {
@@ -3643,45 +3654,60 @@ class _PosHomePageState extends State<PosHomePage> {
 
       final int barBytes = 32; // 256px wide black bar
       final nl = _nl();
-      final init = <int>[0x1B, 0x40, if (_printer.btCancelChineseMode) ...[0x1C, 0x2E]];
-      await _writeBtBytesChunked(init, label: 'Probe Init');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await _writeBtBytesChunked([0x1B, 0x40], label: 'Probe Init');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
 
+      final results = <String>[];
       // Test 1: GS v 0 (256 x 8 black bar)
-      await _writeBtBytesChunked(utf8.encode('1) GS v 0 BAR:$nl'), label: 'P1 label');
-      final gsBar = BytesBuilder();
-      gsBar.add([0x1D, 0x76, 0x30, 0x00, barBytes & 0xFF, 0, 8, 0]);
-      for (int i = 0; i < barBytes * 8; i++) {
-        gsBar.addByte(0xFF);
+      try {
+        final gsBar = BytesBuilder();
+        gsBar.add(utf8.encode('1) GS v 0 BAR:$nl'));
+        gsBar.add([0x1D, 0x76, 0x30, 0x00, barBytes & 0xFF, 0, 8, 0]);
+        for (int i = 0; i < barBytes * 8; i++) {
+          gsBar.addByte(0xFF);
+        }
+        gsBar.add([0x0A]);
+        await _writeBtBytesChunked(gsBar.toBytes(), label: 'P1 GS v 0');
+        results.add('1:OK');
+      } catch (_) {
+        results.add('1:FAIL');
       }
-      gsBar.add([0x0A]);
-      await _writeBtBytesChunked(gsBar.toBytes(), label: 'P1 GS v 0');
-      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
 
       // Test 2: ESC * 0 (8-dot single-density 128px black bar)
-      await _writeBtBytesChunked(utf8.encode('2) ESC * 0 BAR:$nl'), label: 'P2 label');
-      final escBar = BytesBuilder();
-      escBar.add([0x1B, 0x33, 16, 0x1B, 0x2A, 0, 128, 0]);
-      for (int i = 0; i < 128; i++) {
-        escBar.addByte(0xFF);
+      try {
+        final escBar = BytesBuilder();
+        escBar.add(utf8.encode('2) ESC * 0 BAR:$nl'));
+        escBar.add([0x1B, 0x33, 16, 0x1B, 0x2A, 0, 128, 0]);
+        for (int i = 0; i < 128; i++) {
+          escBar.addByte(0xFF);
+        }
+        escBar.add([0x0D, 0x0A, 0x1B, 0x32]);
+        await _writeBtBytesChunked(escBar.toBytes(), label: 'P2 ESC *');
+        results.add('2:OK');
+      } catch (_) {
+        results.add('2:FAIL');
       }
-      escBar.add([0x0D, 0x0A, 0x1B, 0x32]);
-      await _writeBtBytesChunked(escBar.toBytes(), label: 'P2 ESC *');
-      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
 
       // Test 3: Star Graphic Mode (256 x 8 black bar)
-      await _writeBtBytesChunked(utf8.encode('3) STAR GRAPHIC BAR:$nl'), label: 'P3 label');
-      final star = BytesBuilder();
-      star.add([0x1B, 0x2A, 0x72, 0x41]);
-      for (int y = 0; y < 8; y++) {
-        star.add([0x62, barBytes & 0xFF, 0]);
-        for (int i = 0; i < barBytes; i++) {
-          star.addByte(0xFF);
+      try {
+        final star = BytesBuilder();
+        star.add(utf8.encode('3) STAR GRAPHIC BAR:$nl'));
+        star.add([0x1B, 0x2A, 0x72, 0x41]);
+        for (int y = 0; y < 8; y++) {
+          star.add([0x62, barBytes & 0xFF, 0]);
+          for (int i = 0; i < barBytes; i++) {
+            star.addByte(0xFF);
+          }
         }
+        star.add([0x1B, 0x2A, 0x72, 0x42, 0x0A, 0x0A, 0x0A]);
+        await _writeBtBytesChunked(star.toBytes(), label: 'P3 Star');
+        results.add('3:OK');
+      } catch (_) {
+        results.add('3:FAIL');
       }
-      star.add([0x1B, 0x2A, 0x72, 0x42, 0x0A, 0x0A, 0x0A]);
-      await _writeBtBytesChunked(star.toBytes(), label: 'P3 Star');
-      _toast('ส่งทดสอบแถบดำทั้ง 3 คำสั่งแล้ว! ดูว่าข้อ 1/2/3 ข้อไหนพิมพ์แถบดำออก');
+      _toast('ผลส่งแถบดำ: ${results.join(" | ")} (ดูในกระดาษว่าข้อไหนออกเป็นแถบดำ)');
     } catch (e) {
       _toast('ทดสอบแถบดำไม่สำเร็จ: $e');
     } finally {
