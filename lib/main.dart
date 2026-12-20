@@ -9,7 +9,9 @@ import 'package:image_picker/image_picker.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
@@ -658,6 +660,8 @@ class _PosHomePageState extends State<PosHomePage> {
   static const String _shopKey = 'pos_shop_v1';
 
   final ImagePicker _picker = ImagePicker();
+  final FlutterLocalNotificationsPlugin _localNotif = FlutterLocalNotificationsPlugin();
+  String _reportRange = 'all'; // 'today' | '7d' | 'month' | 'all'
 
   int _selectedTab = 0;
   String _selectedCategory = 'ทั้งหมด';
@@ -686,6 +690,7 @@ class _PosHomePageState extends State<PosHomePage> {
   @override
   void initState() {
     super.initState();
+    _initNotifications();
     _loadData();
     _initVersionAndCheckUpdate();
   }
@@ -793,6 +798,216 @@ class _PosHomePageState extends State<PosHomePage> {
   }
 
   bool get _isLockedCashier => _shop.roleLockEnabled && _shop.isCashierMode;
+
+  Future<void> _initNotifications() async {
+    try {
+      const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+      await _localNotif.initialize(const InitializationSettings(android: androidInit));
+      await Permission.notification.request();
+    } catch (_) {}
+  }
+
+  Future<void> _showLocalNotification(String title, String body, {int id = 1}) async {
+    try {
+      const androidDetails = AndroidNotificationDetails(
+        'thaipos_alerts',
+        'ThaiPOS แจ้งเตือน',
+        channelDescription: 'แจ้งเตือนอัปเดตเวอร์ชันใหม่และสินค้าใกล้หมด',
+        importance: Importance.high,
+        priority: Priority.high,
+        playSound: true,
+      );
+      await _localNotif.show(id, title, body, const NotificationDetails(android: androidDetails));
+    } catch (_) {}
+  }
+
+  String _buildBackupJson() {
+    final map = {
+      'app': 'ThaiPOS',
+      'version': _appVersion,
+      'exportedAt': DateTime.now().toIso8601String(),
+      'products': _products.map((e) => e.toJson()).toList(),
+      'toppings': _toppings.map((e) => e.toJson()).toList(),
+      'orders': _orders.map((e) => e.toJson()).toList(),
+      'expenses': _expenses.map((e) => e.toJson()).toList(),
+      'members': _members.map((e) => e.toJson()).toList(),
+      'shop': _shop.toJson(),
+      'printer': _printer.toJson(),
+    };
+    return const JsonEncoder.withIndent('  ').convert(map);
+  }
+
+  Future<void> _exportBackupJson() async {
+    try {
+      final jsonStr = _buildBackupJson();
+      final dir = await getApplicationDocumentsDirectory();
+      final ts = DateTime.now();
+      final fname = 'ThaiPOS-backup-${ts.year}${ts.month.toString().padLeft(2, '0')}${ts.day.toString().padLeft(2, '0')}.json';
+      final file = File('${dir.path}/$fname');
+      await file.writeAsString(jsonStr, encoding: utf8);
+      await Clipboard.setData(ClipboardData(text: jsonStr));
+      _toast('สำรองข้อมูลแล้ว: $fname (คัดลอก JSON ลงคลิปบอร์ดให้ด้วย)');
+      await OpenFilex.open(file.path);
+    } catch (e) {
+      _toast('สำรองข้อมูลไม่สำเร็จ: $e');
+    }
+  }
+
+  Future<void> _showRestoreBackupDialog() async {
+    final ctrl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('กู้คืนข้อมูลจาก JSON'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('วางข้อความ JSON ที่สำรองไว้ (จะทับข้อมูลปัจจุบัน)', style: TextStyle(fontSize: 12, color: Colors.black54)),
+            const SizedBox(height: 8),
+            TextField(
+              controller: ctrl,
+              maxLines: 6,
+              decoration: const InputDecoration(border: OutlineInputBorder(), hintText: '{"app": "ThaiPOS", ...}'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ยกเลิก')),
+          FilledButton(
+            onPressed: () async {
+              try {
+                final decoded = jsonDecode(ctrl.text.trim()) as Map<String, dynamic>;
+                setState(() {
+                  if (decoded['products'] is List) {
+                    _products = (decoded['products'] as List).map((e) => Product.fromJson(e as Map<String, dynamic>)).toList();
+                  }
+                  if (decoded['toppings'] is List) {
+                    _toppings = (decoded['toppings'] as List).map((e) => ToppingOption.fromJson(e as Map<String, dynamic>)).toList();
+                  }
+                  if (decoded['orders'] is List) {
+                    _orders = (decoded['orders'] as List).map((e) => SaleOrder.fromJson(e as Map<String, dynamic>)).toList();
+                  }
+                  if (decoded['expenses'] is List) {
+                    _expenses = (decoded['expenses'] as List).map((e) => ExpenseRecord.fromJson(e as Map<String, dynamic>)).toList();
+                  }
+                  if (decoded['members'] is List) {
+                    _members = (decoded['members'] as List).map((e) => MemberCustomer.fromJson(e as Map<String, dynamic>)).toList();
+                  }
+                  if (decoded['shop'] is Map<String, dynamic>) {
+                    _shop = ShopSettings.fromJson(decoded['shop'] as Map<String, dynamic>);
+                  }
+                  if (decoded['printer'] is Map<String, dynamic>) {
+                    _printer = PrinterSettings.fromJson(decoded['printer'] as Map<String, dynamic>);
+                  }
+                });
+                await _saveProducts();
+                await _saveToppings();
+                await _saveOrders();
+                await _saveExpenses();
+                await _saveMembers();
+                await _saveShop();
+                await _savePrinter();
+                if (ctx.mounted) Navigator.pop(ctx);
+                _toast('กู้คืนข้อมูลสำเร็จแล้ว!');
+              } catch (e) {
+                _toast('รูปแบบ JSON ไม่ถูกต้อง: $e');
+              }
+            },
+            child: const Text('กู้คืน'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _exportSalesCsv() async {
+    try {
+      String esc(String s) {
+        final q = s.replaceAll('"', '""');
+        return '"$q"';
+      }
+      final sb = StringBuffer();
+      // UTF-8 BOM so Microsoft Excel displays Thai properly
+      sb.write('\uFEFF');
+      sb.writeln('OrderID,DateTime,Type,Table,Subtotal,Discount,ServiceCharge,VAT,Total,Cost,Profit,Payment,Member,Points');
+      for (final o in _orders) {
+        final profit = o.total - o.totalCost;
+        sb.writeln([
+          esc(o.id),
+          esc(formatDateTime(o.createdAt)),
+          esc(o.orderTypeLabel),
+          esc(o.tableNo),
+          o.subtotal.toStringAsFixed(2),
+          o.discount.toStringAsFixed(2),
+          o.serviceCharge.toStringAsFixed(2),
+          o.vatAmount.toStringAsFixed(2),
+          o.total.toStringAsFixed(2),
+          o.totalCost.toStringAsFixed(2),
+          profit.toStringAsFixed(2),
+          esc(o.paymentMethod),
+          esc(o.memberName),
+          o.pointsEarned,
+        ].join(','));
+      }
+      final dir = await getApplicationDocumentsDirectory();
+      final ts = DateTime.now();
+      final fname = 'ThaiPOS-sales-${ts.year}${ts.month.toString().padLeft(2, '0')}${ts.day.toString().padLeft(2, '0')}.csv';
+      final file = File('${dir.path}/$fname');
+      await file.writeAsString(sb.toString(), encoding: utf8);
+      _toast('ส่งออกรายงาน CSV แล้ว: $fname');
+      await OpenFilex.open(file.path);
+    } catch (e) {
+      _toast('ส่งออก CSV ไม่สำเร็จ: $e');
+    }
+  }
+
+  Future<void> _showChangeAdminPinDialog() async {
+    final pinCtrl = TextEditingController(text: _shop.adminPin);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('เปลี่ยนรหัส PIN เจ้าของร้าน'),
+        content: TextField(
+          controller: pinCtrl,
+          keyboardType: TextInputType.number,
+          maxLength: 6,
+          decoration: const InputDecoration(labelText: 'PIN ใหม่ (4–6 หลัก)', border: OutlineInputBorder()),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ยกเลิก')),
+          FilledButton(
+            onPressed: () async {
+              final p = pinCtrl.text.trim();
+              if (p.length < 4) {
+                _toast('กรุณาตั้ง PIN อย่างน้อย 4 หลัก');
+                return;
+              }
+              setState(() => _shop.adminPin = p);
+              await _saveShop();
+              if (ctx.mounted) Navigator.pop(ctx);
+              _toast('เปลี่ยนรหัส PIN เรียบร้อยแล้ว');
+            },
+            child: const Text('บันทึก'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  bool _isInSelectedRange(DateTime dt) {
+    final now = DateTime.now();
+    switch (_reportRange) {
+      case 'today':
+        return dt.year == now.year && dt.month == now.month && dt.day == now.day;
+      case '7d':
+        return now.difference(dt).inDays <= 7;
+      case 'month':
+        return dt.year == now.year && dt.month == now.month;
+      default:
+        return true;
+    }
+  }
 
   Future<void> _cleanupOldUpdateFiles() async {
     try {
@@ -1736,6 +1951,14 @@ class _PosHomePageState extends State<PosHomePage> {
 
     await _saveProducts();
     await _saveOrders();
+    final lowNow = _products.where((p) => p.stock <= 5).toList();
+    if (lowNow.isNotEmpty) {
+      _showLocalNotification(
+        'เตือนสินค้าใกล้หมด (${lowNow.length} รายการ)',
+        lowNow.take(3).map((p) => '${p.name} (เหลือ ${p.stock})').join(', '),
+        id: 2001,
+      );
+    }
     if (ptsEarned > 0) await _saveMembers();
 
     if (mounted) {
@@ -3918,13 +4141,15 @@ class _PosHomePageState extends State<PosHomePage> {
       );
     }
 
-    final totalRevenue = _orders.fold(0.0, (s, o) => s + o.total);
-    final totalCost = _orders.fold(0.0, (s, o) => s + o.totalCost);
-    final totalExpenses = _expenses.fold(0.0, (s, e) => s + e.amount);
+    final filteredOrders = _orders.where((o) => _isInSelectedRange(o.createdAt)).toList();
+    final filteredExpenses = _expenses.where((e) => _isInSelectedRange(e.createdAt)).toList();
+    final totalRevenue = filteredOrders.fold(0.0, (s, o) => s + o.total);
+    final totalCost = filteredOrders.fold(0.0, (s, o) => s + o.totalCost);
+    final totalExpenses = filteredExpenses.fold(0.0, (s, e) => s + e.amount);
     final grossProfit = totalRevenue - totalCost;
     final netProfit = grossProfit - totalExpenses;
-    final cashTotal = _orders.where((o) => o.paymentMethod == 'cash').fold(0.0, (s, o) => s + o.total);
-    final qrTotal = _orders.where((o) => o.paymentMethod == 'promptpay').fold(0.0, (s, o) => s + o.total);
+    final cashTotal = filteredOrders.where((o) => o.paymentMethod == 'cash').fold(0.0, (s, o) => s + o.total);
+    final qrTotal = filteredOrders.where((o) => o.paymentMethod == 'promptpay').fold(0.0, (s, o) => s + o.total);
     final lowStockProducts = _products.where((p) => p.stock <= 5).toList();
 
     Widget statCard(String title, String value, IconData icon, Color color) {
@@ -3949,6 +4174,18 @@ class _PosHomePageState extends State<PosHomePage> {
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
+        Wrap(
+          spacing: 6,
+          children: [('today', 'วันนี้'), ('7d', '7 วัน'), ('month', 'เดือนนี้'), ('all', 'ทั้งหมด')]
+              .map((e) => ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(e.$2),
+                    selected: _reportRange == e.$1,
+                    onSelected: (_) => setState(() => _reportRange = e.$1),
+                  ))
+              .toList(),
+        ),
+        const SizedBox(height: 10),
         GridView.count(
           crossAxisCount: 2,
           shrinkWrap: true,
@@ -3960,7 +4197,7 @@ class _PosHomePageState extends State<PosHomePage> {
             statCard('ยอดขายรวม', formatBaht(totalRevenue), Icons.attach_money, const Color(0xFF059669)),
             statCard('กำไรสุทธิจริง', formatBaht(netProfit), Icons.trending_up, netProfit >= 0 ? const Color(0xFF7C3AED) : Colors.red),
             statCard('รายจ่ายร้าน', formatBaht(totalExpenses), Icons.money_off, const Color(0xFFDC2626)),
-            statCard('จำนวนบิล', '${_orders.length} บิล', Icons.receipt_long, const Color(0xFF2563EB)),
+            statCard('จำนวนบิล', '${filteredOrders.length} บิล', Icons.receipt_long, const Color(0xFF2563EB)),
           ],
         ),
         if (lowStockProducts.isNotEmpty) ...[
@@ -4142,6 +4379,15 @@ class _PosHomePageState extends State<PosHomePage> {
               ),
               if (_shop.roleLockEnabled)
                 Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: OutlinedButton.icon(
+                    onPressed: _showChangeAdminPinDialog,
+                    icon: const Icon(Icons.pin_outlined),
+                    label: const Text('เปลี่ยนรหัส PIN เจ้าของร้าน'),
+                  ),
+                ),
+              if (_shop.roleLockEnabled)
+                Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                   child: FilledButton.icon(
                     onPressed: () async {
@@ -4154,6 +4400,50 @@ class _PosHomePageState extends State<PosHomePage> {
                   ),
                 ),
             ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('สำรองข้อมูล, ส่งออก & แจ้งเตือน', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _exportBackupJson,
+                      icon: const Icon(Icons.backup_outlined, size: 18),
+                      label: const Text('สำรอง JSON'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _showRestoreBackupDialog,
+                      icon: const Icon(Icons.restore, size: 18),
+                      label: const Text('กู้คืน JSON'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _exportSalesCsv,
+                      icon: const Icon(Icons.table_chart_outlined, size: 18),
+                      label: const Text('ส่งออก CSV'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _showLocalNotification(
+                        'ทดสอบแจ้งเตือน ThaiPOS',
+                        'ระบบแจ้งเตือนบนหน้าจอมือถือพร้อมใช้งานแล้วครับ!',
+                        id: 9999,
+                      ),
+                      icon: const Icon(Icons.notifications_active_outlined, size: 18),
+                      label: const Text('ทดสอบแจ้งเตือน'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
         const SizedBox(height: 12),
