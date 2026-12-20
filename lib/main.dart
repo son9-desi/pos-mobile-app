@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -17,6 +18,9 @@ import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:workmanager/workmanager.dart';
 
 const String kGithubRepo = 'son9-desi/pos-mobile-releases';
@@ -127,8 +131,22 @@ void callbackDispatcher() {
   });
 }
 
+@pragma('vm:entry-point')
+Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  try {
+    await Firebase.initializeApp();
+    final title = message.notification?.title ?? (message.data['title']?.toString() ?? 'ThaiPOS มีอัปเดตใหม่');
+    final body = message.notification?.body ?? (message.data['body']?.toString() ?? 'แตะเพื่อเปิดแอปและดาวน์โหลดเวอร์ชันล่าสุด');
+    await _showBgNotification(title, body, 2001);
+  } catch (_) {}
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await Firebase.initializeApp();
+    FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
+  } catch (_) {}
   try {
     await Workmanager().initialize(callbackDispatcher);
     await Workmanager().registerPeriodicTask(
@@ -159,20 +177,150 @@ class PosMobileApp extends StatelessWidget {
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF059669),
+          seedColor: const Color(0xFF2563EB),
           brightness: Brightness.light,
         ),
         scaffoldBackgroundColor: const Color(0xFFF8FAFC),
         appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFF059669),
+          backgroundColor: Color(0xFF2563EB),
           foregroundColor: Colors.white,
           elevation: 0,
         ),
       ),
-      home: const PosHomePage(),
+      home: const PosSplashScreen(),
     );
   }
 }
+
+class PosSplashScreen extends StatefulWidget {
+  const PosSplashScreen({super.key});
+
+  @override
+  State<PosSplashScreen> createState() => _PosSplashScreenState();
+}
+
+class _PosSplashScreenState extends State<PosSplashScreen> {
+  String _status = 'กำลังเตรียมระบบขายหน้าร้าน...';
+
+  @override
+  void initState() {
+    super.initState();
+    _boot();
+  }
+
+  Future<void> _boot() async {
+    await Future<void>.delayed(const Duration(milliseconds: 550));
+    if (!mounted) return;
+    setState(() => _status = 'กำลังโหลดการตั้งค่าเครื่องพิมพ์ & ข้อมูลร้าน...');
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      PageRouteBuilder(
+        transitionDuration: const Duration(milliseconds: 420),
+        pageBuilder: (_, __, ___) => const PosHomePage(),
+        transitionsBuilder: (_, anim, __, child) => FadeTransition(opacity: anim, child: child),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _resetIdleDimTimer(),
+      onPointerMove: (_) => _resetIdleDimTimer(),
+      child: Stack(
+        children: [
+          Scaffold(
+      body: Container(
+        width: double.infinity,
+        height: double.infinity,
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Color(0xFF0EA5E9),
+              Color(0xFF2563EB),
+              Color(0xFF6366F1),
+            ],
+          ),
+        ),
+        child: SafeArea(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 112,
+                height: 112,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(28),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.22),
+                      blurRadius: 24,
+                      offset: const Offset(0, 10),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(28),
+                  child: Image.asset(
+                    'assets/icon/app_icon_rounded_1024.png',
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => Container(
+                      color: Colors.white24,
+                      child: const Icon(Icons.point_of_sale, color: Colors.white, size: 52),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 22),
+              const Text(
+                'ThaiPOS มือถือ',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 28,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'ระบบขายหน้าร้านอัจฉริยะ',
+                style: TextStyle(
+                  color: Colors.white.withOpacity(0.88),
+                  fontSize: 15,
+                ),
+              ),
+              const SizedBox(height: 36),
+              const SizedBox(
+                width: 180,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.all(Radius.circular(99)),
+                  child: LinearProgressIndicator(
+                    minHeight: 5,
+                    backgroundColor: Colors.white24,
+                    valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                _status,
+                style: TextStyle(
+                  color: Colors.white.withOpacity(0.85),
+                  fontSize: 12.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 
 class ToppingOption {
   final String id;
@@ -822,13 +970,101 @@ class _PosHomePageState extends State<PosHomePage> {
   String _tableNo = '';
   MemberCustomer? _selectedMember;
   bool _loading = true;
+  bool _keepScreenOn = true;
+  bool _autoDimEnabled = true;
+  int _autoDimSeconds = 60;
+  double _autoDimLevel = 0.65;
+  bool _isDimmed = false;
+  bool _fcmReady = false;
+  Timer? _idleDimTimer;
 
   @override
   void initState() {
     super.initState();
     _initNotifications();
+    _initFcmPush();
+    _loadScreenPowerPrefs();
     _loadData();
     _initVersionAndCheckUpdate();
+  }
+
+  @override
+  void dispose() {
+    _idleDimTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _initFcmPush() async {
+    try {
+      final messaging = FirebaseMessaging.instance;
+      await messaging.requestPermission(alert: true, badge: true, sound: true);
+      await messaging.subscribeToTopic('app_updates');
+      FirebaseMessaging.onMessage.listen((RemoteMessage msg) {
+        final title = msg.notification?.title ?? (msg.data['title']?.toString() ?? 'ThaiPOS มีอัปเดตใหม่');
+        final body = msg.notification?.body ?? (msg.data['body']?.toString() ?? 'แตะเพื่อตรวจสอบและดาวน์โหลดอัปเดต');
+        _showLocalNotification(title, body, id: 2002);
+        if (msg.data['type'] == 'app_update' && mounted) {
+          _checkForUpdate(silent: false);
+        }
+      });
+      FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage msg) {
+        if (mounted) _checkForUpdate(silent: false);
+      });
+      final initialMsg = await messaging.getInitialMessage();
+      if (initialMsg != null && mounted) {
+        Future<void>.delayed(const Duration(seconds: 1), () {
+          if (mounted) _checkForUpdate(silent: false);
+        });
+      }
+      if (mounted) setState(() => _fcmReady = true);
+    } catch (_) {
+      // Safe fallback when google-services.json isn't configured yet
+    }
+  }
+
+  Future<void> _loadScreenPowerPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final keepOn = prefs.getBool('screen_keep_on') ?? true;
+      final autoDim = prefs.getBool('screen_auto_dim') ?? true;
+      final dimSec = prefs.getInt('screen_auto_dim_sec') ?? 60;
+      final dimLvl = prefs.getDouble('screen_auto_dim_level') ?? 0.65;
+      if (mounted) {
+        setState(() {
+          _keepScreenOn = keepOn;
+          _autoDimEnabled = autoDim;
+          _autoDimSeconds = dimSec;
+          _autoDimLevel = dimLvl.clamp(0.30, 0.85);
+        });
+      }
+      await WakelockPlus.toggle(enable: keepOn);
+      _resetIdleDimTimer();
+    } catch (_) {}
+  }
+
+  Future<void> _saveScreenPowerPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('screen_keep_on', _keepScreenOn);
+      await prefs.setBool('screen_auto_dim', _autoDimEnabled);
+      await prefs.setInt('screen_auto_dim_sec', _autoDimSeconds);
+      await prefs.setDouble('screen_auto_dim_level', _autoDimLevel);
+      await WakelockPlus.toggle(enable: _keepScreenOn);
+    } catch (_) {}
+    _resetIdleDimTimer();
+  }
+
+  void _resetIdleDimTimer() {
+    _idleDimTimer?.cancel();
+    if (_isDimmed && mounted) {
+      setState(() => _isDimmed = false);
+    }
+    if (!_autoDimEnabled) return;
+    _idleDimTimer = Timer(Duration(seconds: _autoDimSeconds.clamp(10, 600)), () {
+      if (mounted && _autoDimEnabled) {
+        setState(() => _isDimmed = true);
+      }
+    });
   }
 
   List<Product> _defaultProducts() => [
@@ -1347,7 +1583,7 @@ class _PosHomePageState extends State<PosHomePage> {
             child: AlertDialog(
               title: const Row(
                 children: [
-                  Icon(Icons.system_update, color: Color(0xFF059669)),
+                  Icon(Icons.system_update, color: Color(0xFF2563EB)),
                   SizedBox(width: 8),
                   Expanded(child: Text('มีเวอร์ชันใหม่พร้อมอัปเดต', style: TextStyle(fontSize: 18))),
                 ],
@@ -1360,7 +1596,7 @@ class _PosHomePageState extends State<PosHomePage> {
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFECFDF5),
+                        color: const Color(0xFFEFF6FF),
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Column(
@@ -1371,7 +1607,7 @@ class _PosHomePageState extends State<PosHomePage> {
                             'เวอร์ชันใหม่: $latestVersion',
                             style: const TextStyle(
                               fontWeight: FontWeight.bold,
-                              color: Color(0xFF059669),
+                              color: Color(0xFF2563EB),
                             ),
                           ),
                         ],
@@ -1391,7 +1627,7 @@ class _PosHomePageState extends State<PosHomePage> {
                         child: LinearProgressIndicator(
                           value: (isDownloading && progress == 0) ? null : progress,
                           minHeight: 10,
-                          color: const Color(0xFF059669),
+                          color: const Color(0xFF2563EB),
                           backgroundColor: const Color(0xFFE2E8F0),
                         ),
                       ),
@@ -1426,7 +1662,7 @@ class _PosHomePageState extends State<PosHomePage> {
                   )
                 else
                   FilledButton.icon(
-                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF2563EB)),
                     onPressed: isDownloading ? null : startDownloadAndInstall,
                     icon: const Icon(Icons.download),
                     label: Text(isDownloading ? 'กำลังโหลด...' : 'อัปเดตผ่านแอป'),
@@ -1639,7 +1875,7 @@ class _PosHomePageState extends State<PosHomePage> {
                           Expanded(
                             child: FilledButton.icon(
                               style: FilledButton.styleFrom(
-                                backgroundColor: const Color(0xFF059669),
+                                backgroundColor: const Color(0xFF2563EB),
                                 padding: const EdgeInsets.symmetric(vertical: 14),
                               ),
                               onPressed: () {
@@ -1782,7 +2018,7 @@ class _PosHomePageState extends State<PosHomePage> {
                                         if (item.toppings.isNotEmpty)
                                           Text(
                                             '+ ${item.toppings.map((t) => t.name).join(', ')}',
-                                            style: const TextStyle(fontSize: 12, color: Color(0xFF059669)),
+                                            style: const TextStyle(fontSize: 12, color: Color(0xFF2563EB)),
                                           ),
                                         if (item.note.isNotEmpty)
                                           Text(
@@ -1875,7 +2111,7 @@ class _PosHomePageState extends State<PosHomePage> {
                                     style: const TextStyle(
                                       fontSize: 22,
                                       fontWeight: FontWeight.bold,
-                                      color: Color(0xFF059669),
+                                      color: Color(0xFF2563EB),
                                     ),
                                   ),
                                 ],
@@ -1894,7 +2130,7 @@ class _PosHomePageState extends State<PosHomePage> {
                                       style: TextStyle(
                                         fontWeight: FontWeight.bold,
                                         fontSize: 15,
-                                        color: change >= 0 ? const Color(0xFF059669) : Colors.red,
+                                        color: change >= 0 ? const Color(0xFF2563EB) : Colors.red,
                                       ),
                                     ),
                                   ],
@@ -1954,7 +2190,7 @@ class _PosHomePageState extends State<PosHomePage> {
                               padding: const EdgeInsets.all(3),
                               child: FilledButton.icon(
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: const Color(0xFF059669),
+                                  backgroundColor: const Color(0xFF2563EB),
                                   minimumSize: const Size.fromHeight(46),
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                                 ),
@@ -1996,7 +2232,7 @@ class _PosHomePageState extends State<PosHomePage> {
                             width: double.infinity,
                             child: FilledButton.icon(
                               style: FilledButton.styleFrom(
-                                backgroundColor: const Color(0xFF059669),
+                                backgroundColor: const Color(0xFF2563EB),
                                 minimumSize: const Size.fromHeight(48),
                               ),
                               onPressed: _cart.isEmpty
@@ -2128,7 +2364,7 @@ class _PosHomePageState extends State<PosHomePage> {
       builder: (ctx) => AlertDialog(
         title: const Row(
           children: [
-            Icon(Icons.receipt_long, color: Color(0xFF059669)),
+            Icon(Icons.receipt_long, color: Color(0xFF2563EB)),
             SizedBox(width: 8),
             Expanded(child: Text('พรีวิวใบเสร็จก่อนพิมพ์')),
           ],
@@ -3881,7 +4117,7 @@ class _PosHomePageState extends State<PosHomePage> {
                       ),
                     ),
                     IconButton(
-                      icon: const Icon(Icons.add_circle, color: Color(0xFF059669)),
+                      icon: const Icon(Icons.add_circle, color: Color(0xFF2563EB)),
                       onPressed: () async {
                         final name = nameCtrl.text.trim();
                         final price = double.tryParse(priceCtrl.text) ?? 0;
@@ -4030,7 +4266,7 @@ class _PosHomePageState extends State<PosHomePage> {
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
-                      color: inCart > 0 ? const Color(0xFF059669) : const Color(0xFFE2E8F0),
+                      color: inCart > 0 ? const Color(0xFF2563EB) : const Color(0xFFE2E8F0),
                       width: inCart > 0 ? 2 : 1,
                     ),
                   ),
@@ -4068,7 +4304,7 @@ class _PosHomePageState extends State<PosHomePage> {
                                   children: [
                                     Text(
                                       formatBaht(p.price),
-                                      style: const TextStyle(color: Color(0xFF059669), fontWeight: FontWeight.bold, fontSize: 15),
+                                      style: const TextStyle(color: Color(0xFF2563EB), fontWeight: FontWeight.bold, fontSize: 15),
                                     ),
                                     Text('เหลือ ${p.stock}', style: const TextStyle(fontSize: 11, color: Colors.black45)),
                                   ],
@@ -4084,7 +4320,7 @@ class _PosHomePageState extends State<PosHomePage> {
                           right: 8,
                           child: CircleAvatar(
                             radius: 13,
-                            backgroundColor: const Color(0xFF059669),
+                            backgroundColor: const Color(0xFF2563EB),
                             child: Text('$inCart', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
                           ),
                         ),
@@ -4120,7 +4356,7 @@ class _PosHomePageState extends State<PosHomePage> {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(formatBaht(p.price), style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF059669))),
+                      Text(formatBaht(p.price), style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF2563EB))),
                       IconButton(icon: const Icon(Icons.edit_outlined), onPressed: () => _showProductForm(existing: p)),
                       IconButton(
                         icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
@@ -4199,10 +4435,10 @@ class _PosHomePageState extends State<PosHomePage> {
           color: o.isVoided ? const Color(0xFFFEF2F2) : null,
           child: ListTile(
             leading: CircleAvatar(
-              backgroundColor: o.isVoided ? const Color(0xFFFEE2E2) : const Color(0xFFD1FAE5),
+              backgroundColor: o.isVoided ? const Color(0xFFFEE2E2) : const Color(0xFFDBEAFE),
               child: Icon(
                 o.isVoided ? Icons.cancel_outlined : (o.paymentMethod == 'cash' ? Icons.payments : Icons.qr_code),
-                color: o.isVoided ? Colors.red : const Color(0xFF059669),
+                color: o.isVoided ? Colors.red : const Color(0xFF2563EB),
               ),
             ),
             title: Text(
@@ -4221,7 +4457,7 @@ class _PosHomePageState extends State<PosHomePage> {
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 15,
-                    color: o.isVoided ? Colors.red : const Color(0xFF059669),
+                    color: o.isVoided ? Colors.red : const Color(0xFF2563EB),
                     decoration: o.isVoided ? TextDecoration.lineThrough : null,
                   ),
                 ),
@@ -4558,7 +4794,7 @@ class _PosHomePageState extends State<PosHomePage> {
           mainAxisSpacing: 10,
           childAspectRatio: 1.35,
           children: [
-            statCard('ยอดขายรวม', formatBaht(totalRevenue), Icons.attach_money, const Color(0xFF059669)),
+            statCard('ยอดขายรวม', formatBaht(totalRevenue), Icons.attach_money, const Color(0xFF2563EB)),
             statCard('กำไรสุทธิจริง', formatBaht(netProfit), Icons.trending_up, netProfit >= 0 ? const Color(0xFF7C3AED) : Colors.red),
             statCard('รายจ่ายร้าน', formatBaht(totalExpenses), Icons.money_off, const Color(0xFFDC2626)),
             statCard('จำนวนบิล', '${filteredOrders.length} บิล', Icons.receipt_long, const Color(0xFF2563EB)),
@@ -4631,7 +4867,7 @@ class _PosHomePageState extends State<PosHomePage> {
                               height: 76 * ratio,
                               margin: const EdgeInsets.symmetric(horizontal: 4),
                               decoration: BoxDecoration(
-                                color: day.total > 0 ? const Color(0xFF059669) : const Color(0xFFE2E8F0),
+                                color: day.total > 0 ? const Color(0xFF2563EB) : const Color(0xFFE2E8F0),
                                 borderRadius: BorderRadius.circular(4),
                               ),
                             ),
@@ -4663,8 +4899,8 @@ class _PosHomePageState extends State<PosHomePage> {
                         contentPadding: EdgeInsets.zero,
                         leading: CircleAvatar(
                           radius: 13,
-                          backgroundColor: const Color(0xFFD1FAE5),
-                          child: Text('${entry.key + 1}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF059669))),
+                          backgroundColor: const Color(0xFFDBEAFE),
+                          child: Text('${entry.key + 1}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF2563EB))),
                         ),
                         title: Text(entry.value.key),
                         subtitle: Text('ขายได้ ${entry.value.value.qty} ชิ้น'),
@@ -4745,7 +4981,7 @@ class _PosHomePageState extends State<PosHomePage> {
         Card(
           margin: EdgeInsets.zero,
           child: ListTile(
-            leading: const Icon(Icons.people_outline, color: Color(0xFF059669)),
+            leading: const Icon(Icons.people_outline, color: Color(0xFF2563EB)),
             title: Text('สมาชิก & แต้มสะสม (${_members.length} คน)'),
             subtitle: Text('อัตรา: ${_shop.bahtPerPoint} บาท = 1 แต้ม'),
             trailing: TextButton(onPressed: () => _showMemberPickerDialog(forCheckout: false), child: const Text('จัดการ')),
@@ -4755,7 +4991,7 @@ class _PosHomePageState extends State<PosHomePage> {
         Card(
           margin: EdgeInsets.zero,
           child: ExpansionTile(
-            leading: const Icon(Icons.settings_outlined, color: Color(0xFF059669)),
+            leading: const Icon(Icons.settings_outlined, color: Color(0xFF2563EB)),
             title: const Text('ตั้งค่าภาษี (VAT), ค่าบริการ & สิทธิ์พนักงาน'),
             children: [
               SwitchListTile(
@@ -4838,6 +5074,124 @@ class _PosHomePageState extends State<PosHomePage> {
                   ),
                 ),
             ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      _keepScreenOn ? Icons.wb_sunny_outlined : Icons.bedtime_outlined,
+                      color: const Color(0xFF2563EB),
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'หน้าจอไม่หลับ & พักแสงประหยัดพลังงาน',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: _fcmReady ? const Color(0xFFDBEAFE) : const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        _fcmReady ? 'FCM Push ON' : 'Local Alert',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: _fcmReady ? const Color(0xFF2563EB) : Colors.black54,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('เปิดหน้าจอค้างไว้ (ไม่ให้จอดับ)'),
+                  subtitle: const Text('เหมาะสำหรับเครื่องวางหน้าเคาน์เตอร์ขายตลอดวัน'),
+                  value: _keepScreenOn,
+                  onChanged: (v) {
+                    setState(() => _keepScreenOn = v);
+                    _saveScreenPowerPrefs();
+                  },
+                ),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('พักแสงหน้าจออัตโนมัติ (ประหยัดไฟ)'),
+                  subtitle: const Text('หรี่แสงลงเมื่อไม่ได้แตะจอ — แตะที่ใดก็สว่างทันที'),
+                  value: _autoDimEnabled,
+                  onChanged: (v) {
+                    setState(() {
+                      _autoDimEnabled = v;
+                      if (!v) _isDimmed = false;
+                    });
+                    _saveScreenPowerPrefs();
+                  },
+                ),
+                if (_autoDimEnabled) ...[
+                  const SizedBox(height: 4),
+                  const Text('พักแสงเมื่อไม่แตะจอ:', style: TextStyle(fontSize: 12, color: Colors.black54)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [15, 30, 60, 120, 180].map((sec) {
+                      final label = sec < 60 ? '$sec วิ' : '${sec ~/ 60} นาที';
+                      return ChoiceChip(
+                        label: Text(label),
+                        selected: _autoDimSeconds == sec,
+                        onSelected: (_) {
+                          setState(() => _autoDimSeconds = sec);
+                          _saveScreenPowerPrefs();
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Text('ระดับความมืด: ${(_autoDimLevel * 100).round()}%', style: const TextStyle(fontSize: 12)),
+                      Expanded(
+                        child: Slider(
+                          min: 0.30,
+                          max: 0.85,
+                          divisions: 11,
+                          value: _autoDimLevel.clamp(0.30, 0.85),
+                          onChanged: (v) {
+                            setState(() => _autoDimLevel = v);
+                            _saveScreenPowerPrefs();
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        setState(() => _isDimmed = true);
+                        _toast('พักแสงหน้าจอแล้ว — แตะตรงไหนก็ได้เพื่อสว่างทันที');
+                      },
+                      icon: const Icon(Icons.brightness_low, size: 18),
+                      label: const Text('พักแสงตอนนี้ (ทดสอบ)'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
         const SizedBox(height: 12),
@@ -4965,9 +5319,9 @@ class _PosHomePageState extends State<PosHomePage> {
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: _btConnected ? const Color(0xFFECFDF5) : const Color(0xFFF8FAFC),
+                      color: _btConnected ? const Color(0xFFEFF6FF) : const Color(0xFFF8FAFC),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: _btConnected ? const Color(0xFF059669) : const Color(0xFFE2E8F0)),
+                      border: Border.all(color: _btConnected ? const Color(0xFF2563EB) : const Color(0xFFE2E8F0)),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -4976,7 +5330,7 @@ class _PosHomePageState extends State<PosHomePage> {
                           children: [
                             Icon(
                               _btConnected ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
-                              color: _btConnected ? const Color(0xFF059669) : Colors.black45,
+                              color: _btConnected ? const Color(0xFF2563EB) : Colors.black45,
                             ),
                             const SizedBox(width: 8),
                             Expanded(
@@ -5037,13 +5391,13 @@ class _PosHomePageState extends State<PosHomePage> {
                               contentPadding: EdgeInsets.zero,
                               leading: Icon(
                                 Icons.print,
-                                color: isSelected ? const Color(0xFF059669) : Colors.black54,
+                                color: isSelected ? const Color(0xFF2563EB) : Colors.black54,
                               ),
                               title: Text(d.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                               subtitle: Text(d.macAdress, style: const TextStyle(fontSize: 11)),
                               trailing: FilledButton(
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: isSelected ? const Color(0xFF059669) : null,
+                                  backgroundColor: isSelected ? const Color(0xFF2563EB) : null,
                                   visualDensity: VisualDensity.compact,
                                 ),
                                 onPressed: _btBusy ? null : () => _connectBtPrinter(d),
@@ -5684,7 +6038,7 @@ class _PosHomePageState extends State<PosHomePage> {
             const SizedBox(width: 10),
             Expanded(
               child: FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF2563EB)),
                 onPressed: _printing ? null : () => _printReceipt(_sampleOrder()),
                 icon: const Icon(Icons.print),
                 label: const Text('ทดสอบพิมพ์'),
@@ -5732,6 +6086,22 @@ class _PosHomePageState extends State<PosHomePage> {
         title: Text(titles[_selectedTab]),
         actions: [
           IconButton(
+            tooltip: _keepScreenOn ? 'หน้าจอไม่หลับ: เปิด (แตะเพื่อสลับ)' : 'หน้าจอไม่หลับ: ปิด (แตะเพื่อเปิด)',
+            onPressed: () {
+              setState(() => _keepScreenOn = !_keepScreenOn);
+              _saveScreenPowerPrefs();
+              _toast(_keepScreenOn ? 'เปิดโหมดหน้าจอไม่หลับแล้ว' : 'ปิดโหมดหน้าจอไม่หลับแล้ว');
+            },
+            icon: Icon(_keepScreenOn ? Icons.wb_sunny : Icons.bedtime_outlined),
+          ),
+          IconButton(
+            tooltip: 'พักแสงหน้าจอตอนนี้',
+            onPressed: () {
+              setState(() => _isDimmed = true);
+            },
+            icon: const Icon(Icons.brightness_low_outlined),
+          ),
+          IconButton(
             tooltip: 'เช็กอัปเดตแอป',
             onPressed: _checkingUpdate ? null : () => _checkForUpdate(silent: false),
             icon: _checkingUpdate
@@ -5743,7 +6113,7 @@ class _PosHomePageState extends State<PosHomePage> {
       body: _loading ? const Center(child: CircularProgressIndicator()) : pages[_selectedTab],
       floatingActionButton: _selectedTab == 0 && _cartCount > 0
           ? FloatingActionButton.extended(
-              backgroundColor: const Color(0xFF059669),
+              backgroundColor: const Color(0xFF2563EB),
               foregroundColor: Colors.white,
               onPressed: _openCashierSheet,
               icon: const Icon(Icons.calculate_outlined),
@@ -5751,7 +6121,7 @@ class _PosHomePageState extends State<PosHomePage> {
             )
           : _selectedTab == 1
               ? FloatingActionButton.extended(
-                  backgroundColor: const Color(0xFF059669),
+                  backgroundColor: const Color(0xFF2563EB),
                   foregroundColor: Colors.white,
                   onPressed: () => _showProductForm(),
                   icon: const Icon(Icons.add),
@@ -5767,6 +6137,19 @@ class _PosHomePageState extends State<PosHomePage> {
           NavigationDestination(icon: Icon(Icons.receipt_long_outlined), label: 'ประวัติ'),
           NavigationDestination(icon: Icon(Icons.bar_chart_outlined), label: 'สรุปยอด'),
           NavigationDestination(icon: Icon(Icons.print_outlined), label: 'พิมพ์'),
+        ],
+      ),
+          ),
+          Positioned.fill(
+            child: IgnorePointer(
+              ignoring: true,
+              child: AnimatedOpacity(
+                opacity: _isDimmed ? _autoDimLevel.clamp(0.30, 0.85) : 0.0,
+                duration: const Duration(milliseconds: 350),
+                child: const ColoredBox(color: Colors.black),
+              ),
+            ),
+          ),
         ],
       ),
     );
