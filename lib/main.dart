@@ -2892,10 +2892,13 @@ class _PosHomePageState extends State<PosHomePage> {
     if (ch == null || _bleDevice == null) {
       throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์ BLE กรุณาสแกนและกดเชื่อมต่อก่อน');
     }
-    final int maxPayload = (_bleMtu - 3).clamp(20, 180);
-    final int chunkSize = _printer.btChunkSize.clamp(20, maxPayload);
-    final int delayMs = _printer.btChunkDelayMs.clamp(5, 80);
+    final int maxPayload = (_bleMtu - 3).clamp(20, 240);
     final bool withoutResp = ch.properties.writeWithoutResponse;
+    final int speed = _printer.btPrintSpeed.clamp(1, 5);
+    final int chunkSize = (speed >= 4 ? maxPayload : _printer.btChunkSize.clamp(20, maxPayload));
+    final int delayMs = speed >= 5
+        ? (withoutResp ? 2 : 6)
+        : (speed == 4 ? (withoutResp ? 4 : 10) : _printer.btChunkDelayMs.clamp(4, 60));
 
     for (int i = 0; i < bytes.length; i += chunkSize) {
       final int end = (i + chunkSize < bytes.length) ? i + chunkSize : bytes.length;
@@ -3897,6 +3900,159 @@ class _PosHomePageState extends State<PosHomePage> {
     }
   }
 
+  Future<({Uint8List rgba, int widthPx, int heightPx})> _renderKitchenRgba(SaleOrder order) async {
+    final int defaultWidth = _printer.paperWidth == 80 ? 576 : 384;
+    final int widthPx = _printer.btCustomWidthPx > 0 ? _printer.btCustomWidthPx : defaultWidth;
+    final double padX = _printer.btPaddingX.clamp(0, 24).toDouble();
+    final double contentW = (widthPx - padX * 2).clamp(120, widthPx).toDouble();
+    final double baseFs = (_printer.fontSize * 1.95).clamp(18, 34);
+    final double headFs = baseFs + _printer.btHeaderSizeDelta.clamp(0, 14);
+    final bool isEn = _printer.receiptLanguage == 'en';
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final white = Paint()..color = const Color(0xFFFFFFFF);
+    double y = 10;
+
+    void drawLine(String t, {double? fs, bool bold = false, TextAlign align = TextAlign.left}) {
+      final tp = TextPainter(
+        text: TextSpan(text: t, style: _btTextStyle(fs ?? baseFs, bold: bold)),
+        textDirection: TextDirection.ltr,
+        textAlign: align,
+      )..layout(minWidth: contentW, maxWidth: contentW);
+      tp.paint(canvas, Offset(padX, y));
+      y += tp.height + 3;
+    }
+
+    void drawDivider({bool thick = false}) {
+      y += 4;
+      final p = Paint()
+        ..color = const Color(0xFF000000)
+        ..strokeWidth = thick ? 3.0 : 1.5;
+      canvas.drawLine(Offset(padX, y), Offset(padX + contentW, y), p);
+      y += thick ? 8 : 6;
+    }
+
+    final ops = <void Function()>[];
+    void qLine(String t, {double? fs, bool bold = false, TextAlign align = TextAlign.left}) {
+      ops.add(() => drawLine(t, fs: fs, bold: bold, align: align));
+    }
+    void qDiv({bool thick = false}) {
+      ops.add(() => drawDivider(thick: thick));
+    }
+
+    qLine(isEn ? '*** KITCHEN ORDER ***' : '*** KITCHEN / ใบครัว ***', bold: true, align: TextAlign.center);
+    qLine('Order: ${order.id}', fs: headFs, bold: true);
+    qLine(formatDateTime(order.createdAt), fs: (baseFs - 3).clamp(14, 24));
+    qLine(isEn ? _asciiOrderType(order) : '${_asciiOrderType(order)} (${order.orderTypeLabel})', bold: true);
+    qDiv(thick: true);
+
+    for (int idx = 0; idx < order.items.length; idx++) {
+      final it = order.items[idx];
+      final name = isEn ? _thaiToAscii(it.name, fallback: 'Item ${idx + 1}') : it.name;
+      qLine('${it.qty}x $name', fs: baseFs + 2, bold: true);
+      if (it.toppings.isNotEmpty) {
+        final tops = isEn
+            ? it.toppings.map((t) => _thaiToAscii(t)).where((t) => t.isNotEmpty && t != '-').join(', ')
+            : it.toppings.join(', ');
+        if (tops.isNotEmpty) qLine('   + $tops', fs: (baseFs - 2).clamp(14, 26));
+      }
+      if (it.note.isNotEmpty) {
+        final nt = isEn ? _thaiToAscii(it.note) : it.note;
+        if (nt.isNotEmpty && nt != '-') qLine('   * $nt', fs: (baseFs - 2).clamp(14, 26));
+      }
+    }
+    qDiv();
+
+    // First pass measure height using a tiny dummy canvas
+    final dummyRec = ui.PictureRecorder();
+    final dummyCanvas = Canvas(dummyRec);
+    double calcY = 10;
+    void mLine(String t, {double? fs, bool bold = false, TextAlign align = TextAlign.left}) {
+      final tp = TextPainter(
+        text: TextSpan(text: t, style: _btTextStyle(fs ?? baseFs, bold: bold)),
+        textDirection: TextDirection.ltr,
+        textAlign: align,
+      )..layout(minWidth: contentW, maxWidth: contentW);
+      tp.paint(dummyCanvas, Offset(padX, calcY));
+      calcY += tp.height + 3;
+    }
+    mLine(isEn ? '*** KITCHEN ORDER ***' : '*** KITCHEN / ใบครัว ***', bold: true, align: TextAlign.center);
+    mLine('Order: ${order.id}', fs: headFs, bold: true);
+    mLine(formatDateTime(order.createdAt), fs: (baseFs - 3).clamp(14, 24));
+    mLine(isEn ? _asciiOrderType(order) : '${_asciiOrderType(order)} (${order.orderTypeLabel})', bold: true);
+    calcY += 12;
+    for (int idx = 0; idx < order.items.length; idx++) {
+      final it = order.items[idx];
+      final name = isEn ? _thaiToAscii(it.name, fallback: 'Item ${idx + 1}') : it.name;
+      mLine('${it.qty}x $name', fs: baseFs + 2, bold: true);
+      if (it.toppings.isNotEmpty) {
+        final tops = isEn
+            ? it.toppings.map((t) => _thaiToAscii(t)).where((t) => t.isNotEmpty && t != '-').join(', ')
+            : it.toppings.join(', ');
+        if (tops.isNotEmpty) mLine('   + $tops', fs: (baseFs - 2).clamp(14, 26));
+      }
+      if (it.note.isNotEmpty) {
+        final nt = isEn ? _thaiToAscii(it.note) : it.note;
+        if (nt.isNotEmpty && nt != '-') mLine('   * $nt', fs: (baseFs - 2).clamp(14, 26));
+      }
+    }
+    calcY += 20;
+    dummyRec.endRecording().dispose();
+
+    final int heightPx = calcY.ceil().clamp(64, 4000);
+    canvas.drawRect(Rect.fromLTWH(0, 0, widthPx.toDouble(), heightPx.toDouble()), white);
+    for (final fn in ops) {
+      fn();
+    }
+    final picture = recorder.endRecording();
+    final ui.Image img = await picture.toImage(widthPx, heightPx);
+    final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+    picture.dispose();
+    img.dispose();
+    return (rgba: bd!.buffer.asUint8List(), widthPx: widthPx, heightPx: heightPx);
+  }
+
+  Future<List<List<int>>> _renderKitchenToEscPosBands(SaleOrder order) async {
+    final rendered = await _renderKitchenRgba(order);
+    final int widthPx = rendered.widthPx;
+    final int heightPx = rendered.heightPx;
+    final Uint8List rgba = rendered.rgba;
+    final int widthBytes = (widthPx + 7) ~/ 8;
+    final int threshold = _printer.btDarkness.clamp(100, 220);
+
+    bool isBlack(int x, int y) {
+      if (x >= widthPx || y >= heightPx) return false;
+      final idx = (y * widthPx + x) * 4;
+      final lum = 0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2];
+      return lum < threshold;
+    }
+
+    final packets = <List<int>>[];
+    packets.add([0x1B, 0x40, if (_printer.btCancelChineseMode) ...[0x1C, 0x2E]]);
+    final int bandH = _printer.btBandHeight.clamp(8, 32);
+    for (int y0 = 0; y0 < heightPx; y0 += bandH) {
+      final int h = (y0 + bandH <= heightPx) ? bandH : (heightPx - y0);
+      final band = BytesBuilder();
+      band.add([0x1D, 0x76, 0x30, 0x00, widthBytes & 0xFF, (widthBytes >> 8) & 0xFF, h & 0xFF, (h >> 8) & 0xFF]);
+      for (int y = y0; y < y0 + h; y++) {
+        for (int xb = 0; xb < widthBytes; xb++) {
+          int b = 0;
+          for (int bit = 0; bit < 8; bit++) {
+            if (isBlack(xb * 8 + bit, y)) b |= (0x80 >> bit);
+          }
+          band.addByte(b);
+        }
+      }
+      packets.add(band.toBytes());
+    }
+    final feed = _printer.btFeedLines.clamp(2, 8);
+    final tail = List<int>.filled(feed, 0x0A, growable: true);
+    if (_printer.autoCut) tail.addAll([0x1D, 0x56, 0x41, 0x03]);
+    packets.add(tail);
+    return packets;
+  }
+
   Future<void> _printKitchenTicket(SaleOrder order) async {
     setState(() => _printing = true);
     try {
@@ -3915,6 +4071,22 @@ class _PosHomePageState extends State<PosHomePage> {
         if (!connected) {
           throw Exception('กรุณาเชื่อมต่อเครื่องพิมพ์บลูทูธก่อนพิมพ์ใบครัว');
         }
+      }
+
+      final bool isRasterMode = _printer.btPrintMode != 'text_ascii' &&
+          _printer.btPrintMode != 'text_tis620' &&
+          _printer.btPrintMode != 'text_tis620_3pass';
+      if (isRasterMode) {
+        final packets = await _renderKitchenToEscPosBands(order);
+        final int bandDelay = _printer.btPrintSpeed >= 5 ? 0 : (_printer.btPrintSpeed == 4 ? 4 : _printer.btBandDelayMs.clamp(2, 120));
+        for (int i = 0; i < packets.length; i++) {
+          await _writeBtBytesChunked(packets[i], label: 'Kitchen ${i + 1}/${packets.length}');
+          if (i + 1 < packets.length && bandDelay > 0) {
+            await Future<void>.delayed(Duration(milliseconds: bandDelay));
+          }
+        }
+        _toast('พิมพ์ใบครัว (${order.id}) แบบภาพคมชัดสำเร็จ!');
+        return;
       }
 
       final int cols = _effectiveCols();
@@ -4030,7 +4202,7 @@ class _PosHomePageState extends State<PosHomePage> {
         } else {
           packets = await _renderReceiptToEscPosBands(order);
         }
-        final int bandDelay = _printer.btBandDelayMs.clamp(5, 200);
+        final int bandDelay = _printer.btPrintSpeed >= 5 ? 0 : (_printer.btPrintSpeed == 4 ? 4 : _printer.btBandDelayMs.clamp(2, 120));
         for (int copy = 0; copy < _printer.copies.clamp(1, 5); copy++) {
           for (int i = 0; i < packets.length; i++) {
             await _writeBleBytesChunked(packets[i], label: 'BLE ${i + 1}/${packets.length}');
@@ -5618,14 +5790,15 @@ class _PosHomePageState extends State<PosHomePage> {
                           runSpacing: 6,
                           children: [
                             ActionChip(
-                              label: const Text('ภาพ GS v 0 (แบบ Chrome)'),
+                              label: const Text('ภาพ GS v 0 เร็ว (แบบ Chrome)'),
                               onPressed: () => update(() {
                                 _printer.btPrintMode = 'raster_gs_v0';
                                 _printer.btCancelChineseMode = false;
-                                _printer.btBandHeight = 8;
-                                _printer.btChunkSize = 128;
-                                _printer.btChunkDelayMs = 15;
-                                _printer.btBandDelayMs = 20;
+                                _printer.btBandHeight = 24;
+                                _printer.btPrintSpeed = 5;
+                                _printer.btChunkSize = 240;
+                                _printer.btChunkDelayMs = 2;
+                                _printer.btBandDelayMs = 0;
                                 _printer.btRetryCount = 2;
                               }),
                             ),
