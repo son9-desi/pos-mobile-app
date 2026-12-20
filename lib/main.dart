@@ -14,6 +14,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'package:flutter_blue_plus/flutter_blue_plus.dart' as fbp;
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -951,6 +952,13 @@ class _PosHomePageState extends State<PosHomePage> {
   bool _btBusy = false;
   bool _btConnected = false;
   List<BluetoothInfo> _btDevices = [];
+  bool _bleBusy = false;
+  bool _bleConnected = false;
+  int _bleMtu = 23;
+  String _bleWriteUuid = '';
+  fbp.BluetoothDevice? _bleDevice;
+  fbp.BluetoothCharacteristic? _bleWriteChar;
+  List<fbp.ScanResult> _bleDevices = [];
 
   List<Product> _products = [];
   List<ToppingOption> _toppings = [];
@@ -2753,7 +2761,169 @@ class _PosHomePageState extends State<PosHomePage> {
     return builder.toBytes();
   }
 
+  Future<bool> _ensureBlePermission() async {
+    try {
+      final statuses = await [
+        Permission.bluetoothScan,
+        Permission.bluetoothConnect,
+        Permission.locationWhenInUse,
+      ].request();
+      final scanOk = statuses[Permission.bluetoothScan]?.isGranted ?? true;
+      final connOk = statuses[Permission.bluetoothConnect]?.isGranted ?? true;
+      return scanOk && connOk;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> _scanBlePrinters() async {
+    setState(() {
+      _bleBusy = true;
+      _bleDevices = [];
+    });
+    try {
+      final ok = await _ensureBlePermission();
+      if (!ok) throw Exception('ยังไม่ได้รับสิทธิ์ Bluetooth / Location สำหรับสแกน BLE');
+      final results = <String, fbp.ScanResult>{};
+      final sub = fbp.FlutterBluePlus.onScanResults.listen((list) {
+        for (final r in list) {
+          final id = r.device.remoteId.str;
+          results[id] = r;
+        }
+        if (mounted) {
+          final sorted = results.values.toList()
+            ..sort((a, b) {
+              final aHasName = a.device.platformName.isNotEmpty || a.advertisementData.advName.isNotEmpty;
+              final bHasName = b.device.platformName.isNotEmpty || b.advertisementData.advName.isNotEmpty;
+              if (aHasName != bHasName) return aHasName ? -1 : 1;
+              return b.rssi.compareTo(a.rssi);
+            });
+          setState(() => _bleDevices = sorted);
+        }
+      });
+      await fbp.FlutterBluePlus.startScan(timeout: const Duration(seconds: 6));
+      await Future<void>.delayed(const Duration(seconds: 6));
+      await fbp.FlutterBluePlus.stopScan();
+      await sub.cancel();
+      if (_bleDevices.isEmpty) {
+        _toast('ไม่พบเครื่องพิมพ์ BLE — ลองเปิดเครื่องพิมพ์และเปิด GPS/Bluetooth');
+      } else {
+        _toast('พบอุปกรณ์ BLE ${_bleDevices.length} เครื่อง');
+      }
+    } catch (e) {
+      _toast('สแกน BLE ไม่สำเร็จ: $e');
+    } finally {
+      if (mounted) setState(() => _bleBusy = false);
+    }
+  }
+
+  Future<void> _connectBlePrinter(fbp.BluetoothDevice device, String displayName) async {
+    setState(() => _bleBusy = true);
+    try {
+      if (_bleDevice != null && _bleDevice!.remoteId != device.remoteId) {
+        try {
+          await _bleDevice!.disconnect();
+        } catch (_) {}
+      }
+      await device.connect(timeout: const Duration(seconds: 12), autoConnect: false);
+      int mtu = 23;
+      try {
+        mtu = await device.requestMtu(247);
+      } catch (_) {
+        mtu = 23;
+      }
+      final services = await device.discoverServices();
+      fbp.BluetoothCharacteristic? bestChar;
+      int bestScore = -1;
+      final preferredHints = ['18f0', '49535343', 'e7810a71', 'ffe0', 'ff00', '2af1', 'ffe1', 'bef8d6c9'];
+
+      for (final svc in services) {
+        final sUuid = svc.uuid.toString().toLowerCase();
+        for (final ch in svc.characteristics) {
+          final canWriteNoResp = ch.properties.writeWithoutResponse;
+          final canWrite = ch.properties.write;
+          if (!canWriteNoResp && !canWrite) continue;
+          final cUuid = ch.uuid.toString().toLowerCase();
+          int score = canWriteNoResp ? 10 : 5;
+          for (final h in preferredHints) {
+            if (sUuid.contains(h) || cUuid.contains(h)) score += 20;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            bestChar = ch;
+          }
+        }
+      }
+      if (bestChar == null) {
+        await device.disconnect();
+        throw Exception('ไม่พบ Write Characteristic บนเครื่องพิมพ์ BLE นี้');
+      }
+
+      _bleDevice = device;
+      _bleWriteChar = bestChar;
+      _bleMtu = mtu;
+      _bleWriteUuid = bestChar.uuid.toString();
+      _printer.bluetoothMac = device.remoteId.str;
+      _printer.bluetoothName = displayName.isNotEmpty ? displayName : device.remoteId.str;
+      await _savePrinterSettings();
+      if (mounted) {
+        setState(() => _bleConnected = true);
+      }
+      _toast('เชื่อม BLE สำเร็จ: ${_printer.bluetoothName} (MTU $mtu)');
+    } catch (e) {
+      if (mounted) setState(() => _bleConnected = false);
+      _toast('เชื่อม BLE ไม่สำเร็จ: $e');
+    } finally {
+      if (mounted) setState(() => _bleBusy = false);
+    }
+  }
+
+  Future<void> _disconnectBlePrinter() async {
+    try {
+      await _bleDevice?.disconnect();
+    } catch (_) {}
+    _bleWriteChar = null;
+    if (mounted) setState(() => _bleConnected = false);
+    _toast('ตัดการเชื่อมต่อ BLE แล้ว');
+  }
+
+  Future<bool> _writeBleBytesChunked(List<int> bytes, {String label = ''}) async {
+    final ch = _bleWriteChar;
+    if (ch == null || _bleDevice == null) {
+      throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์ BLE กรุณาสแกนและกดเชื่อมต่อก่อน');
+    }
+    final int maxPayload = (_bleMtu - 3).clamp(20, 180);
+    final int chunkSize = _printer.btChunkSize.clamp(20, maxPayload);
+    final int delayMs = _printer.btChunkDelayMs.clamp(5, 80);
+    final bool withoutResp = ch.properties.writeWithoutResponse;
+
+    for (int i = 0; i < bytes.length; i += chunkSize) {
+      final int end = (i + chunkSize < bytes.length) ? i + chunkSize : bytes.length;
+      final chunk = bytes.sublist(i, end);
+      bool ok = false;
+      for (int attempt = 0; attempt <= _printer.btRetryCount.clamp(0, 3); attempt++) {
+        try {
+          await ch.write(chunk, withoutResponse: withoutResp);
+          ok = true;
+          break;
+        } catch (_) {
+          await Future<void>.delayed(Duration(milliseconds: 25 + attempt * 35));
+        }
+      }
+      if (!ok) {
+        throw Exception('ส่งข้อมูล BLE ไม่สำเร็จ ($label • $end/${bytes.length} B)');
+      }
+      if (end < bytes.length && delayMs > 0) {
+        await Future<void>.delayed(Duration(milliseconds: delayMs));
+      }
+    }
+    return true;
+  }
+
   Future<bool> _writeBtBytesChunked(List<int> bytes, {String label = ''}) async {
+    if (_printer.connectionType == 'ble') {
+      return _writeBleBytesChunked(bytes, label: label);
+    }
     final int chunkSize = _printer.btChunkSize.clamp(32, 512);
     final int chunkDelay = _printer.btChunkDelayMs.clamp(5, 200);
     final int maxRetries = _printer.btRetryCount.clamp(0, 5);
@@ -3586,14 +3756,20 @@ class _PosHomePageState extends State<PosHomePage> {
   Future<void> _printThaiDiagnosticSlip() async {
     setState(() => _btBusy = true);
     try {
-      final hasPerm = await _ensureBluetoothPermission();
-      if (!hasPerm) throw Exception('ยังไม่ได้รับสิทธิ์บลูทูธ');
-      bool connected = await PrintBluetoothThermal.connectionStatus;
-      if (!connected && _printer.bluetoothMac.isNotEmpty) {
-        connected = await PrintBluetoothThermal.connect(macPrinterAddress: _printer.bluetoothMac);
-        if (mounted) setState(() => _btConnected = connected);
+      if (_printer.connectionType == 'ble') {
+        if (!_bleConnected || _bleWriteChar == null) {
+          throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์ BLE');
+        }
+      } else {
+        final hasPerm = await _ensureBluetoothPermission();
+        if (!hasPerm) throw Exception('ยังไม่ได้รับสิทธิ์บลูทูธ');
+        bool connected = await PrintBluetoothThermal.connectionStatus;
+        if (!connected && _printer.bluetoothMac.isNotEmpty) {
+          connected = await PrintBluetoothThermal.connect(macPrinterAddress: _printer.bluetoothMac);
+          if (mounted) setState(() => _btConnected = connected);
+        }
+        if (!connected) throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์บลูทูธ');
       }
-      if (!connected) throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์บลูทูธ');
 
       final int cols = _effectiveCols();
       final packets = <List<int>>[];
@@ -3643,14 +3819,20 @@ class _PosHomePageState extends State<PosHomePage> {
   Future<void> _printGraphicCommandProbe() async {
     setState(() => _btBusy = true);
     try {
-      final hasPerm = await _ensureBluetoothPermission();
-      if (!hasPerm) throw Exception('ยังไม่ได้รับสิทธิ์บลูทูธ');
-      bool connected = await PrintBluetoothThermal.connectionStatus;
-      if (!connected && _printer.bluetoothMac.isNotEmpty) {
-        connected = await PrintBluetoothThermal.connect(macPrinterAddress: _printer.bluetoothMac);
-        if (mounted) setState(() => _btConnected = connected);
+      if (_printer.connectionType == 'ble') {
+        if (!_bleConnected || _bleWriteChar == null) {
+          throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์ BLE');
+        }
+      } else {
+        final hasPerm = await _ensureBluetoothPermission();
+        if (!hasPerm) throw Exception('ยังไม่ได้รับสิทธิ์บลูทูธ');
+        bool connected = await PrintBluetoothThermal.connectionStatus;
+        if (!connected && _printer.bluetoothMac.isNotEmpty) {
+          connected = await PrintBluetoothThermal.connect(macPrinterAddress: _printer.bluetoothMac);
+          if (mounted) setState(() => _btConnected = connected);
+        }
+        if (!connected) throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์บลูทูธ');
       }
-      if (!connected) throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์บลูทูธ');
 
       final int barBytes = 32; // 256px wide black bar
       final nl = _nl();
@@ -3718,15 +3900,21 @@ class _PosHomePageState extends State<PosHomePage> {
   Future<void> _printKitchenTicket(SaleOrder order) async {
     setState(() => _printing = true);
     try {
-      final hasPerm = await _ensureBluetoothPermission();
-      if (!hasPerm) throw Exception('ยังไม่ได้รับสิทธิ์บลูทูธ');
-      bool connected = await PrintBluetoothThermal.connectionStatus;
-      if (!connected && _printer.bluetoothMac.isNotEmpty) {
-        connected = await PrintBluetoothThermal.connect(macPrinterAddress: _printer.bluetoothMac);
-        if (mounted) setState(() => _btConnected = connected);
-      }
-      if (!connected) {
-        throw Exception('กรุณาเชื่อมต่อเครื่องพิมพ์บลูทูธก่อนพิมพ์ใบครัว');
+      if (_printer.connectionType == 'ble') {
+        if (!_bleConnected || _bleWriteChar == null) {
+          throw Exception('กรุณาเชื่อมต่อเครื่องพิมพ์ BLE ก่อนพิมพ์ใบครัว');
+        }
+      } else {
+        final hasPerm = await _ensureBluetoothPermission();
+        if (!hasPerm) throw Exception('ยังไม่ได้รับสิทธิ์บลูทูธ');
+        bool connected = await PrintBluetoothThermal.connectionStatus;
+        if (!connected && _printer.bluetoothMac.isNotEmpty) {
+          connected = await PrintBluetoothThermal.connect(macPrinterAddress: _printer.bluetoothMac);
+          if (mounted) setState(() => _btConnected = connected);
+        }
+        if (!connected) {
+          throw Exception('กรุณาเชื่อมต่อเครื่องพิมพ์บลูทูธก่อนพิมพ์ใบครัว');
+        }
       }
 
       final int cols = _effectiveCols();
@@ -3828,7 +4016,34 @@ class _PosHomePageState extends State<PosHomePage> {
   Future<void> _printReceipt(SaleOrder order) async {
     setState(() => _printing = true);
     try {
-      if (_printer.connectionType == 'bluetooth') {
+      if (_printer.connectionType == 'ble') {
+        if (!_bleConnected || _bleWriteChar == null) {
+          throw Exception('ยังไม่ได้เชื่อมต่อเครื่องพิมพ์ BLE กรุณาสแกนและกดเชื่อมต่อในแท็บ "พิมพ์"');
+        }
+        final List<List<int>> packets;
+        if (_printer.btPrintMode == 'text_ascii') {
+          packets = _buildTextReceiptPackets(order, useTis620: false, threePass: false);
+        } else if (_printer.btPrintMode == 'text_tis620') {
+          packets = _buildTextReceiptPackets(order, useTis620: _printer.receiptLanguage == 'bilingual', threePass: false);
+        } else if (_printer.btPrintMode == 'text_tis620_3pass') {
+          packets = _buildTextReceiptPackets(order, useTis620: _printer.receiptLanguage == 'bilingual', threePass: true);
+        } else {
+          packets = await _renderReceiptToEscPosBands(order);
+        }
+        final int bandDelay = _printer.btBandDelayMs.clamp(5, 200);
+        for (int copy = 0; copy < _printer.copies.clamp(1, 5); copy++) {
+          for (int i = 0; i < packets.length; i++) {
+            await _writeBleBytesChunked(packets[i], label: 'BLE ${i + 1}/${packets.length}');
+            if (i + 1 < packets.length && bandDelay > 0) {
+              await Future<void>.delayed(Duration(milliseconds: bandDelay));
+            }
+          }
+          if (copy + 1 < _printer.copies.clamp(1, 5)) {
+            await Future<void>.delayed(const Duration(milliseconds: 500));
+          }
+        }
+        _toast('พิมพ์ผ่าน BLE สำเร็จ (${_printer.bluetoothName.isNotEmpty ? _printer.bluetoothName : 'BLE Printer'})');
+      } else if (_printer.connectionType == 'bluetooth') {
         await _printBluetoothEscPos(order);
         _toast('พิมพ์ผ่านบลูทูธสำเร็จ (${_printer.bluetoothName.isNotEmpty ? _printer.bluetoothName : 'Printer'})');
       } else if (_printer.connectionType == 'network') {
@@ -5326,14 +5541,149 @@ class _PosHomePageState extends State<PosHomePage> {
                 const Text('การเชื่อมต่อเครื่องพิมพ์', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                 const SizedBox(height: 10),
                 SegmentedButton<String>(
+                  showSelectedIcon: false,
                   segments: const [
-                    ButtonSegment(value: 'bluetooth', label: Text('บลูทูธตรง'), icon: Icon(Icons.bluetooth)),
-                    ButtonSegment(value: 'network', label: Text('Wi-Fi'), icon: Icon(Icons.wifi)),
-                    ButtonSegment(value: 'system', label: Text('PDF/ระบบ'), icon: Icon(Icons.print)),
+                    ButtonSegment(value: 'ble', label: Text('BLE', style: TextStyle(fontSize: 12)), icon: Icon(Icons.bluetooth_searching, size: 18)),
+                    ButtonSegment(value: 'bluetooth', label: Text('BT', style: TextStyle(fontSize: 12)), icon: Icon(Icons.bluetooth, size: 18)),
+                    ButtonSegment(value: 'network', label: Text('Wi-Fi', style: TextStyle(fontSize: 12)), icon: Icon(Icons.wifi, size: 18)),
+                    ButtonSegment(value: 'system', label: Text('PDF', style: TextStyle(fontSize: 12)), icon: Icon(Icons.print, size: 18)),
                   ],
                   selected: {_printer.connectionType},
                   onSelectionChanged: (s) => update(() => _printer.connectionType = s.first),
                 ),
+                if (_printer.connectionType == 'ble') ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: _bleConnected ? const Color(0xFFEFF6FF) : const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: _bleConnected ? const Color(0xFF2563EB) : const Color(0xFFE2E8F0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              _bleConnected ? Icons.bluetooth_connected : Icons.bluetooth_searching,
+                              color: _bleConnected ? const Color(0xFF2563EB) : Colors.black45,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _bleConnected
+                                        ? 'เชื่อมต่อ BLE แล้ว: ${_printer.bluetoothName}'
+                                        : 'Bluetooth LE (แบบเดียวกับ Google Chrome)',
+                                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                                  ),
+                                  Text(
+                                    _bleConnected
+                                        ? 'MTU: $_bleMtu • UUID: ${_bleWriteUuid.length > 8 ? _bleWriteUuid.substring(0, 8) : _bleWriteUuid}...'
+                                        : 'เหมาะกับเครื่องพิมพ์ภาพ Raster Image (GS v 0) 58mm/80mm',
+                                    style: const TextStyle(fontSize: 11, color: Colors.black54),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: _bleBusy ? null : _scanBlePrinters,
+                                icon: _bleBusy
+                                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                                    : const Icon(Icons.search, size: 18),
+                                label: Text(_bleBusy ? 'กำลังสแกน...' : 'สแกนเครื่องพิมพ์ BLE'),
+                              ),
+                            ),
+                            if (_bleConnected) ...[
+                              const SizedBox(width: 8),
+                              OutlinedButton(
+                                onPressed: _bleBusy ? null : _disconnectBlePrinter,
+                                child: const Text('ตัดการเชื่อมต่อ'),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            ActionChip(
+                              label: const Text('ภาพ GS v 0 (แบบ Chrome)'),
+                              onPressed: () => update(() {
+                                _printer.btPrintMode = 'raster_gs_v0';
+                                _printer.btCancelChineseMode = false;
+                                _printer.btBandHeight = 8;
+                                _printer.btChunkSize = 128;
+                                _printer.btChunkDelayMs = 15;
+                                _printer.btBandDelayMs = 20;
+                                _printer.btRetryCount = 2;
+                              }),
+                            ),
+                            ActionChip(
+                              label: const Text('58mm (384px)'),
+                              onPressed: () => update(() {
+                                _printer.paperWidth = 58;
+                                _printer.btCustomWidthPx = 384;
+                              }),
+                            ),
+                            ActionChip(
+                              label: const Text('80mm (576px)'),
+                              onPressed: () => update(() {
+                                _printer.paperWidth = 80;
+                                _printer.btCustomWidthPx = 576;
+                              }),
+                            ),
+                          ],
+                        ),
+                        if (_bleConnected) ...[
+                          const SizedBox(height: 6),
+                          OutlinedButton.icon(
+                            onPressed: _bleBusy ? null : _printGraphicCommandProbe,
+                            icon: const Icon(Icons.graphic_eq),
+                            label: const Text('ทดสอบแถบดำ 3 คำสั่งผ่าน BLE'),
+                          ),
+                        ],
+                        if (_bleDevices.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          ..._bleDevices.map((sr) {
+                            final adv = sr.advertisementData.advName;
+                            final pname = sr.device.platformName;
+                            final name = pname.isNotEmpty ? pname : (adv.isNotEmpty ? adv : 'BLE Device');
+                            final isSelected = _bleConnected && _bleDevice?.remoteId == sr.device.remoteId;
+                            return ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(
+                                Icons.print,
+                                color: isSelected ? const Color(0xFF2563EB) : Colors.black54,
+                              ),
+                              title: Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                              subtitle: Text('${sr.device.remoteId.str} • RSSI ${sr.rssi}', style: const TextStyle(fontSize: 11)),
+                              trailing: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: isSelected ? const Color(0xFF2563EB) : null,
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                onPressed: _bleBusy ? null : () => _connectBlePrinter(sr.device, name),
+                                child: Text(isSelected ? 'เชื่อมแล้ว' : 'เชื่อมต่อ'),
+                              ),
+                            );
+                          }),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
                 if (_printer.connectionType == 'bluetooth') ...[
                   const SizedBox(height: 10),
                   Container(
