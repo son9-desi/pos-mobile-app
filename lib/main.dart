@@ -9,7 +9,6 @@ import 'package:image_picker/image_picker.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:pdf/pdf.dart';
@@ -18,11 +17,134 @@ import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:workmanager/workmanager.dart';
 
 const String kGithubRepo = 'son9-desi/pos-mobile-app';
 
-void main() {
+const String kBgUpdateTask = 'thaipos_bg_update_check';
+const String kBgDailyClosingTask = 'thaipos_daily_closing';
+
+int _compareSemverBg(String a, String b) {
+  final pa = a.split('.').map((e) => int.tryParse(e.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0).toList();
+  final pb = b.split('.').map((e) => int.tryParse(e.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0).toList();
+  for (int i = 0; i < 3; i++) {
+    final va = i < pa.length ? pa[i] : 0;
+    final vb = i < pb.length ? pb[i] : 0;
+    if (va != vb) return va.compareTo(vb);
+  }
+  return 0;
+}
+
+Future<void> _showBgNotification(String title, String body, int id) async {
+  try {
+    final plugin = FlutterLocalNotificationsPlugin();
+    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+    await plugin.initialize(const InitializationSettings(android: androidInit));
+    const details = AndroidNotificationDetails(
+      'thaipos_alerts',
+      'ThaiPOS แจ้งเตือน',
+      channelDescription: 'แจ้งเตือนอัปเดตเวอร์ชันใหม่และสรุปยอดปิดร้าน',
+      importance: Importance.high,
+      priority: Priority.high,
+      playSound: true,
+    );
+    await plugin.show(id, title, body, const NotificationDetails(android: details));
+  } catch (_) {}
+}
+
+@pragma('vm:entry-point')
+void callbackDispatcher() {
+  Workmanager().executeTask((task, inputData) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (task == kBgUpdateTask) {
+        final res = await http
+            .get(Uri.parse('https://api.github.com/repos/$kGithubRepo/releases/latest'))
+            .timeout(const Duration(seconds: 12));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          final tag = (data['tag_name'] as String?) ?? '';
+          final latest = tag.startsWith('v') ? tag.substring(1) : tag;
+          final info = await PackageInfo.fromPlatform();
+          final notifiedKey = 'bg_notified_tag_$tag';
+          if (latest.isNotEmpty &&
+              _compareSemverBg(latest, info.version) > 0 &&
+              !(prefs.getBool(notifiedKey) ?? false)) {
+            await prefs.setBool(notifiedKey, true);
+            await _showBgNotification(
+              'ThaiPOS มีอัปเดตใหม่ v$latest',
+              'แตะเพื่อเปิดแอปและดาวน์โหลดอัปเดตเวอร์ชันล่าสุด',
+              1002,
+            );
+          }
+        }
+      } else if (task == kBgDailyClosingTask) {
+        final enabled = prefs.getBool('daily_closing_enabled') ?? false;
+        final targetHour = prefs.getInt('daily_closing_hour') ?? 21;
+        final now = DateTime.now();
+        final dayKey = 'daily_closing_sent_${now.year}_${now.month}_${now.day}';
+        if (enabled && now.hour >= targetHour && !(prefs.getBool(dayKey) ?? false)) {
+          double revenue = 0;
+          double cost = 0;
+          int count = 0;
+          final orderRaw = prefs.getString('pos_orders_v1');
+          if (orderRaw != null) {
+            final list = jsonDecode(orderRaw) as List<dynamic>;
+            for (final raw in list) {
+              final m = raw as Map<String, dynamic>;
+              if ((m['isVoided'] as bool?) ?? false) continue;
+              final dt = DateTime.tryParse((m['createdAt'] as String?) ?? '');
+              if (dt != null && dt.year == now.year && dt.month == now.month && dt.day == now.day) {
+                revenue += (m['total'] as num?)?.toDouble() ?? 0;
+                cost += (m['totalCost'] as num?)?.toDouble() ?? 0;
+                count++;
+              }
+            }
+          }
+          double expenses = 0;
+          final expRaw = prefs.getString('pos_expenses_v1');
+          if (expRaw != null) {
+            final list = jsonDecode(expRaw) as List<dynamic>;
+            for (final raw in list) {
+              final m = raw as Map<String, dynamic>;
+              final dt = DateTime.tryParse((m['createdAt'] as String?) ?? '');
+              if (dt != null && dt.year == now.year && dt.month == now.month && dt.day == now.day) {
+                expenses += (m['amount'] as num?)?.toDouble() ?? 0;
+              }
+            }
+          }
+          final net = revenue - cost - expenses;
+          await prefs.setBool(dayKey, true);
+          await _showBgNotification(
+            'สรุปยอดปิดร้านวันนี้ ($count บิล)',
+            'ยอดขาย ${revenue.toStringAsFixed(0)} บ. | กำไรสุทธิ ${net.toStringAsFixed(0)} บ.',
+            3001,
+          );
+        }
+      }
+    } catch (_) {}
+    return Future.value(true);
+  });
+}
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await Workmanager().initialize(callbackDispatcher);
+    await Workmanager().registerPeriodicTask(
+      'thaipos_update_periodic',
+      kBgUpdateTask,
+      frequency: const Duration(hours: 6),
+      constraints: Constraints(networkType: NetworkType.connected),
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+    );
+    await Workmanager().registerPeriodicTask(
+      'thaipos_closing_periodic',
+      kBgDailyClosingTask,
+      frequency: const Duration(hours: 1),
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+    );
+  } catch (_) {}
   runApp(const PosMobileApp());
 }
 
@@ -196,6 +318,8 @@ class SaleOrder {
   final String memberName;
   final String memberPhone;
   final int pointsEarned;
+  bool isVoided;
+  String voidReason;
 
   SaleOrder({
     required this.id,
@@ -215,6 +339,8 @@ class SaleOrder {
     this.memberName = '',
     this.memberPhone = '',
     this.pointsEarned = 0,
+    this.isVoided = false,
+    this.voidReason = '',
   });
 
   String get orderTypeLabel {
@@ -246,6 +372,8 @@ class SaleOrder {
         'memberName': memberName,
         'memberPhone': memberPhone,
         'pointsEarned': pointsEarned,
+        'isVoided': isVoided,
+        'voidReason': voidReason,
       };
 
   factory SaleOrder.fromJson(Map<String, dynamic> json) => SaleOrder(
@@ -268,6 +396,8 @@ class SaleOrder {
         memberName: (json['memberName'] as String?) ?? '',
         memberPhone: (json['memberPhone'] as String?) ?? '',
         pointsEarned: (json['pointsEarned'] as num?)?.toInt() ?? 0,
+        isVoided: (json['isVoided'] as bool?) ?? false,
+        voidReason: (json['voidReason'] as String?) ?? '',
       );
 }
 
@@ -662,6 +792,8 @@ class _PosHomePageState extends State<PosHomePage> {
   final ImagePicker _picker = ImagePicker();
   final FlutterLocalNotificationsPlugin _localNotif = FlutterLocalNotificationsPlugin();
   String _reportRange = 'all'; // 'today' | '7d' | 'month' | 'all'
+  bool _dailyClosingEnabled = false;
+  int _dailyClosingHour = 21;
 
   int _selectedTab = 0;
   String _selectedCategory = 'ทั้งหมด';
@@ -758,6 +890,8 @@ class _PosHomePageState extends State<PosHomePage> {
       if (shopRaw != null) {
         _shop = ShopSettings.fromJson(jsonDecode(shopRaw) as Map<String, dynamic>);
       }
+      _dailyClosingEnabled = prefs.getBool('daily_closing_enabled') ?? false;
+      _dailyClosingHour = prefs.getInt('daily_closing_hour') ?? 21;
       _loading = false;
     });
   }
@@ -3868,6 +4002,52 @@ class _PosHomePageState extends State<PosHomePage> {
     );
   }
 
+  Future<void> _voidOrderDialog(SaleOrder o) async {
+    final reasonCtrl = TextEditingController();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('ยกเลิกบิล ${o.id}?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('ระบบจะคืนสต็อกสินค้า และหักแต้มสมาชิกกลับอัตโนมัติ (ไม่นับรวมยอดขาย)', style: TextStyle(fontSize: 12, color: Colors.black54)),
+            const SizedBox(height: 8),
+            TextField(controller: reasonCtrl, decoration: const InputDecoration(labelText: 'เหตุผล (ไม่บังคับ)', border: OutlineInputBorder(), isDense: true)),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('ไม่ใช่')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('ยืนยันยกเลิกบิล'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    setState(() {
+      o.isVoided = true;
+      o.voidReason = reasonCtrl.text.trim();
+      for (final item in o.items) {
+        final idx = _products.indexWhere((p) => p.name == item.name);
+        if (idx >= 0) _products[idx].stock += item.qty;
+      }
+      if (o.memberPhone.isNotEmpty && o.pointsEarned > 0) {
+        final mIdx = _members.indexWhere((m) => m.phone == o.memberPhone);
+        if (mIdx >= 0) {
+          _members[mIdx].points = (_members[mIdx].points - o.pointsEarned).clamp(0, 999999);
+        }
+      }
+    });
+    await _saveOrders();
+    await _saveProducts();
+    if (o.memberPhone.isNotEmpty && o.pointsEarned > 0) await _saveMembers();
+    _toast('ยกเลิกบิล ${o.id} และคืนสต็อกเรียบร้อยแล้ว');
+  }
+
   Widget _buildOrdersTab() {
     if (_orders.isEmpty) {
       return const Center(child: Text('ยังไม่มีประวัติการขาย'));
@@ -3880,16 +4060,42 @@ class _PosHomePageState extends State<PosHomePage> {
         final o = _orders[i];
         return Card(
           margin: EdgeInsets.zero,
+          color: o.isVoided ? const Color(0xFFFEF2F2) : null,
           child: ListTile(
             leading: CircleAvatar(
-              backgroundColor: const Color(0xFFD1FAE5),
-              child: Icon(o.paymentMethod == 'cash' ? Icons.payments : Icons.qr_code, color: const Color(0xFF059669)),
+              backgroundColor: o.isVoided ? const Color(0xFFFEE2E2) : const Color(0xFFD1FAE5),
+              child: Icon(
+                o.isVoided ? Icons.cancel_outlined : (o.paymentMethod == 'cash' ? Icons.payments : Icons.qr_code),
+                color: o.isVoided ? Colors.red : const Color(0xFF059669),
+              ),
             ),
-            title: Text(o.id, style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text('${formatDateTime(o.createdAt)} • ${o.items.length} รายการ'),
-            trailing: Text(
-              formatBaht(o.total),
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF059669)),
+            title: Text(
+              o.isVoided ? '${o.id} (ยกเลิกแล้ว)' : o.id,
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                decoration: o.isVoided ? TextDecoration.lineThrough : null,
+              ),
+            ),
+            subtitle: Text('${formatDateTime(o.createdAt)} • ${o.items.length} รายการ • ${o.orderTypeLabel}'),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  formatBaht(o.total),
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                    color: o.isVoided ? Colors.red : const Color(0xFF059669),
+                    decoration: o.isVoided ? TextDecoration.lineThrough : null,
+                  ),
+                ),
+                if (!o.isVoided)
+                  IconButton(
+                    tooltip: 'ยกเลิกบิล',
+                    icon: const Icon(Icons.undo, color: Colors.red, size: 20),
+                    onPressed: () => _voidOrderDialog(o),
+                  ),
+              ],
             ),
             onTap: () => _showReceiptPreviewDialog(o),
           ),
@@ -4141,7 +4347,29 @@ class _PosHomePageState extends State<PosHomePage> {
       );
     }
 
-    final filteredOrders = _orders.where((o) => _isInSelectedRange(o.createdAt)).toList();
+    final filteredOrders = _orders.where((o) => !o.isVoided && _isInSelectedRange(o.createdAt)).toList();
+    // 7-day sales bar chart data
+    final nowDay = DateTime.now();
+    final List<({String label, double total})> last7Days = [];
+    double max7 = 1.0;
+    for (int d = 6; d >= 0; d--) {
+      final target = DateTime(nowDay.year, nowDay.month, nowDay.day).subtract(Duration(days: d));
+      final sum = _orders
+          .where((o) => !o.isVoided && o.createdAt.year == target.year && o.createdAt.month == target.month && o.createdAt.day == target.day)
+          .fold(0.0, (s, o) => s + o.total);
+      if (sum > max7) max7 = sum;
+      last7Days.add((label: '${target.day}/${target.month}', total: sum));
+    }
+    // Top 5 best-selling items from filteredOrders
+    final Map<String, ({int qty, double rev})> itemStats = {};
+    for (final o in filteredOrders) {
+      for (final it in o.items) {
+        final prev = itemStats[it.name] ?? (qty: 0, rev: 0.0);
+        itemStats[it.name] = (qty: prev.qty + it.qty, rev: prev.rev + (it.price * it.qty));
+      }
+    }
+    final top5 = itemStats.entries.toList()..sort((a, b) => b.value.qty.compareTo(a.value.qty));
+    final top5List = top5.take(5).toList();
     final filteredExpenses = _expenses.where((e) => _isInSelectedRange(e.createdAt)).toList();
     final totalRevenue = filteredOrders.fold(0.0, (s, o) => s + o.total);
     final totalCost = filteredOrders.fold(0.0, (s, o) => s + o.totalCost);
@@ -4238,6 +4466,80 @@ class _PosHomePageState extends State<PosHomePage> {
           ),
         ],
         const SizedBox(height: 12),
+        Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('กราฟยอดขาย 7 วันล่าสุด', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                const SizedBox(height: 12),
+                SizedBox(
+                  height: 118,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: last7Days.map((day) {
+                      final ratio = (day.total / max7).clamp(0.04, 1.0);
+                      return Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            Text(
+                              day.total > 0 ? day.total.toStringAsFixed(0) : '',
+                              style: const TextStyle(fontSize: 9, color: Colors.black54),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 2),
+                            Container(
+                              height: 76 * ratio,
+                              margin: const EdgeInsets.symmetric(horizontal: 4),
+                              decoration: BoxDecoration(
+                                color: day.total > 0 ? const Color(0xFF059669) : const Color(0xFFE2E8F0),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(day.label, style: const TextStyle(fontSize: 10, color: Colors.black54)),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (top5List.isNotEmpty) ...[
+          Card(
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('เมนูขายดี 5 อันดับแรก', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                  const SizedBox(height: 6),
+                  ...top5List.asMap().entries.map((entry) => ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: CircleAvatar(
+                          radius: 13,
+                          backgroundColor: const Color(0xFFD1FAE5),
+                          child: Text('${entry.key + 1}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF059669))),
+                        ),
+                        title: Text(entry.value.key),
+                        subtitle: Text('ขายได้ ${entry.value.value.qty} ชิ้น'),
+                        trailing: Text(formatBaht(entry.value.value.rev), style: const TextStyle(fontWeight: FontWeight.bold)),
+                      )),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         Card(
           margin: EdgeInsets.zero,
           child: Padding(
@@ -4442,6 +4744,35 @@ class _PosHomePageState extends State<PosHomePage> {
                     ),
                   ],
                 ),
+                const Divider(height: 20),
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('แจ้งเตือนสรุปยอดปิดร้านประจำวัน', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                  subtitle: Text('เตือนเวลา ${_dailyClosingHour.toString().padLeft(2, '0')}:00 น. + เช็กอัปเดตเบื้องหลังทุก 6 ชม.'),
+                  value: _dailyClosingEnabled,
+                  onChanged: (v) async {
+                    setState(() => _dailyClosingEnabled = v);
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setBool('daily_closing_enabled', v);
+                  },
+                ),
+                if (_dailyClosingEnabled)
+                  Wrap(
+                    spacing: 6,
+                    children: [18, 20, 21, 22, 23]
+                        .map((h) => ChoiceChip(
+                              visualDensity: VisualDensity.compact,
+                              label: Text('$h:00', style: const TextStyle(fontSize: 11)),
+                              selected: _dailyClosingHour == h,
+                              onSelected: (_) async {
+                                setState(() => _dailyClosingHour = h);
+                                final prefs = await SharedPreferences.getInstance();
+                                await prefs.setInt('daily_closing_hour', h);
+                              },
+                            ))
+                        .toList(),
+                  ),
               ],
             ),
           ),
