@@ -2865,7 +2865,7 @@ class _PosHomePageState extends State<PosHomePage> {
       _bleWriteUuid = bestChar.uuid.toString();
       _printer.bluetoothMac = device.remoteId.str;
       _printer.bluetoothName = displayName.isNotEmpty ? displayName : device.remoteId.str;
-      await _savePrinterSettings();
+      await _savePrinter();
       if (mounted) {
         setState(() => _bleConnected = true);
       }
