@@ -4781,7 +4781,10 @@ class _PosHomePageState extends State<PosHomePage> {
         Card(
           margin: EdgeInsets.zero,
           child: ListTile(
-            leading: const Icon(Icons.system_update, color: Color(0xFF059669)),
+            leading: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.asset('assets/icon/app_icon_rounded_1024.png', width: 40, height: 40, fit: BoxFit.cover),
+            ),
             title: const Text('เวอร์ชันแอป'),
             subtitle: Text('ThaiPOS v$_appVersion'),
             trailing: TextButton(

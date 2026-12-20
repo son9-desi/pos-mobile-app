@@ -24,9 +24,20 @@ dependencies:
   workmanager: ^0.10.10
 
 dev_dependencies:
+  flutter_launcher_icons: ^0.14.0
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/icon/app_icon_rounded_1024.png
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/icon/app_icon_1024.png"
+  remove_alpha_ios: true
+  adaptive_icon_background: "assets/icon/adaptive_background_1024.png"
+  adaptive_icon_foreground: "assets/icon/adaptive_foreground_1024.png"
