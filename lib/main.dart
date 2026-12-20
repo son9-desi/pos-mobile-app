@@ -555,6 +555,7 @@ class PrinterSettings {
   double btPaddingX; // 0..24
   int btCustomWidthPx; // 0 = auto (384/576), or 320, 360, 384, 408, 512, 576
   bool btCancelChineseMode; // send FS . (0x1C 0x2E) after ESC @ to fix Chinese/GBK printers swallowing Thai/raster
+  String receiptLanguage; // 'en' (100% English ASCII standard) | 'bilingual' (EN headers + TH details)
 
   PrinterSettings({
     this.connectionType = 'system',
@@ -567,7 +568,7 @@ class PrinterSettings {
     this.storeAddress = '',
     this.storePhone = '',
     this.taxId = '',
-    this.footerText = 'ขอบคุณที่ใช้บริการครับ',
+    this.footerText = 'Thank you for your visit!',
     this.copies = 1,
     this.fontSize = 11,
     this.showStoreInfo = true,
@@ -580,7 +581,7 @@ class PrinterSettings {
     this.showFooter = true,
     this.autoCut = true,
     this.openDrawer = false,
-    this.btPrintMode = 'raster_gs_v0',
+    this.btPrintMode = 'text_ascii',
     this.btBandHeight = 8,
     this.btChunkSize = 128,
     this.btChunkDelayMs = 25,
@@ -599,6 +600,7 @@ class PrinterSettings {
     this.btPaddingX = 10.0,
     this.btCustomWidthPx = 0,
     this.btCancelChineseMode = true,
+    this.receiptLanguage = 'en',
   });
 
   Map<String, dynamic> toJson() => {
@@ -644,6 +646,7 @@ class PrinterSettings {
         'btPaddingX': btPaddingX,
         'btCustomWidthPx': btCustomWidthPx,
         'btCancelChineseMode': btCancelChineseMode,
+        'receiptLanguage': receiptLanguage,
       };
 
   factory PrinterSettings.fromJson(Map<String, dynamic> json) => PrinterSettings(
@@ -657,7 +660,7 @@ class PrinterSettings {
         storeAddress: (json['storeAddress'] as String?) ?? '',
         storePhone: (json['storePhone'] as String?) ?? '',
         taxId: (json['taxId'] as String?) ?? '',
-        footerText: (json['footerText'] as String?) ?? 'ขอบคุณที่ใช้บริการครับ',
+        footerText: (json['footerText'] as String?) ?? 'Thank you for your visit!',
         copies: (json['copies'] as num?)?.toInt() ?? 1,
         fontSize: (json['fontSize'] as num?)?.toDouble() ?? 11,
         showStoreInfo: (json['showStoreInfo'] as bool?) ?? true,
@@ -670,7 +673,7 @@ class PrinterSettings {
         showFooter: (json['showFooter'] as bool?) ?? true,
         autoCut: (json['autoCut'] as bool?) ?? true,
         openDrawer: (json['openDrawer'] as bool?) ?? false,
-        btPrintMode: (json['btPrintMode'] as String?) ?? 'raster_gs_v0',
+        btPrintMode: (json['btPrintMode'] as String?) ?? 'text_ascii',
         btBandHeight: (json['btBandHeight'] as num?)?.toInt() ?? 8,
         btChunkSize: (json['btChunkSize'] as num?)?.toInt() ?? 128,
         btChunkDelayMs: (json['btChunkDelayMs'] as num?)?.toInt() ?? 25,
@@ -689,6 +692,7 @@ class PrinterSettings {
         btPaddingX: (json['btPaddingX'] as num?)?.toDouble() ?? 10.0,
         btCustomWidthPx: (json['btCustomWidthPx'] as num?)?.toInt() ?? 0,
         btCancelChineseMode: (json['btCancelChineseMode'] as bool?) ?? true,
+        receiptLanguage: (json['receiptLanguage'] as String?) ?? 'en',
       );
 }
 
@@ -2671,17 +2675,102 @@ class _PosHomePageState extends State<PosHomePage> {
     return out;
   }
 
-  String _toSafeAscii(String text) {
+  static const List<List<String>> _kThaiToEngTerms = [
+    ['อเมริกาโน่', 'Americano'],
+    ['คาปูชิโน่', 'Cappuccino'],
+    ['เอสเปรสโซ่', 'Espresso'],
+    ['สตรอว์เบอร์รี', 'Strawberry'],
+    ['ช็อกโกแลต', 'Chocolate'],
+    ['ครัวซองต์', 'Croissant'],
+    ['น้ำแข็งน้อย', 'Less Ice'],
+    ['แยกน้ำแข็ง', 'Separate Ice'],
+    ['ไม่หวาน', 'No Sugar'],
+    ['หวานน้อย', 'Less Sweet'],
+    ['หวานปกติ', 'Normal Sweet'],
+    ['หวานมาก', 'Extra Sweet'],
+    ['วิปครีม', 'Whip Cream'],
+    ['ทานที่ร้าน', 'Dine-In'],
+    ['กลับบ้าน', 'Takeaway'],
+    ['เดลิเวอรี่', 'Delivery'],
+    ['หมูกรอบ', 'Crispy Pork'],
+    ['ไก่ทอด', 'Fried Chicken'],
+    ['ข้าวผัด', 'Fried Rice'],
+    ['กระเพรา', 'Pad Kra Pao'],
+    ['กะเพรา', 'Pad Kra Pao'],
+    ['ก๋วยเตี๋ยว', 'Noodles'],
+    ['ส้มตำ', 'Som Tum'],
+    ['ต้มยำ', 'Tom Yum'],
+    ['ไข่ดาว', 'Fried Egg'],
+    ['ไข่เจียว', 'Omelette'],
+    ['น้ำส้ม', 'Orange Juice'],
+    ['น้ำเปล่า', 'Water'],
+    ['น้ำผึ้ง', 'Honey'],
+    ['ชาเขียว', 'Green Tea'],
+    ['ชาไทย', 'Thai Tea'],
+    ['ชาเย็น', 'Thai Tea'],
+    ['ชานม', 'Milk Tea'],
+    ['มัทฉะ', 'Matcha'],
+    ['ลาเต้', 'Latte'],
+    ['มอคค่า', 'Mocha'],
+    ['โกโก้', 'Cocoa'],
+    ['กาแฟ', 'Coffee'],
+    ['นมสด', 'Fresh Milk'],
+    ['ไข่มุก', 'Boba'],
+    ['มะนาว', 'Lemon'],
+    ['โซดา', 'Soda'],
+    ['ลิ้นจี่', 'Lychee'],
+    ['พีช', 'Peach'],
+    ['ขนมปัง', 'Bread'],
+    ['โทสต์', 'Toast'],
+    ['คุกกี้', 'Cookie'],
+    ['เค้ก', 'Cake'],
+    ['ทะเล', 'Seafood'],
+    ['กุ้ง', 'Shrimp'],
+    ['เนื้อ', 'Beef'],
+    ['หมู', 'Pork'],
+    ['ไก่', 'Chicken'],
+    ['ปั่น', 'Frappe'],
+    ['เย็น', 'Iced'],
+    ['ร้อน', 'Hot'],
+    ['โต๊ะ', 'Table '],
+    ['พิเศษ', 'Large'],
+    ['ธรรมดา', 'Regular'],
+  ];
+
+  String _thaiToAscii(String text, {String fallback = ''}) {
+    String work = text;
+    for (final pair in _kThaiToEngTerms) {
+      if (work.contains(pair[0])) {
+        work = work.replaceAll(pair[0], ' ${pair[1]} ');
+      }
+    }
     final buf = StringBuffer();
-    for (final rune in text.runes) {
+    for (final rune in work.runes) {
       if (rune >= 0x20 && rune <= 0x7E) {
         buf.writeCharCode(rune);
       } else if (rune == 0x0A || rune == 0x0D) {
         buf.writeCharCode(rune);
+      } else if (rune == 0x0E3F) {
+        buf.write('THB ');
       }
     }
-    final cleaned = buf.toString().trim();
-    return cleaned.isEmpty ? '-' : cleaned;
+    final cleaned = buf.toString().replaceAll(RegExp(r' +'), ' ').trim();
+    if (cleaned.isEmpty) return fallback.isEmpty ? '-' : fallback;
+    return cleaned;
+  }
+
+  String _toSafeAscii(String text) {
+    return _thaiToAscii(text, fallback: '-');
+  }
+
+  String _asciiOrderType(SaleOrder order) {
+    final raw = order.orderType;
+    if (raw == 'dine_in') {
+      final tbl = order.tableNo.trim();
+      return tbl.isNotEmpty ? 'Dine-In (T$tbl)' : 'Dine-In';
+    }
+    if (raw == 'delivery') return 'Delivery';
+    return 'Takeaway';
   }
 
   void _addTextLine(
@@ -2735,29 +2824,37 @@ class _PosHomePageState extends State<PosHomePage> {
     required bool useTis620,
     bool threePass = false,
   }) {
+    final bool isEnglishOnly = !useTis620 || _printer.receiptLanguage == 'en';
+    final bool actuallyUseTis = !isEnglishOnly && useTis620;
     final int cols = _effectiveCols();
     final String sep = '-' * cols;
+    final String dsep = '=' * cols;
     final packets = <List<int>>[];
+
+    String clean(String s, {String fallback = ''}) =>
+        actuallyUseTis ? s : _thaiToAscii(s, fallback: fallback);
 
     String twoCol(String left, String right, {int? colOverride}) {
       final int c = colOverride ?? cols;
-      final l = useTis620 ? left : _toSafeAscii(left);
-      final r = useTis620 ? right : _toSafeAscii(right);
-      final lVis = useTis620 ? _visualThaiLength(l) : l.length;
-      final rVis = useTis620 ? _visualThaiLength(r) : r.length;
+      final l = actuallyUseTis ? left : _thaiToAscii(left, fallback: '-');
+      final r = actuallyUseTis ? right : _thaiToAscii(right, fallback: '0');
+      final lVis = actuallyUseTis ? _visualThaiLength(l) : l.length;
+      final rVis = actuallyUseTis ? _visualThaiLength(r) : r.length;
       final space = c - lVis - rVis;
       if (space >= 1) return '$l${' ' * space}$r';
       final maxL = (c - rVis - 1).clamp(4, c);
-      final truncL = useTis620 ? _truncateThaiVisual(l, maxL) : l.substring(0, l.length < maxL ? l.length : maxL);
+      final truncL = actuallyUseTis
+          ? _truncateThaiVisual(l, maxL)
+          : l.substring(0, l.length < maxL ? l.length : maxL);
       return '$truncL $r';
     }
 
-    // Init + optional drawer + Thai code page
+    // Init + optional cancel Chinese/GBK mode + drawer + Thai code page
     final init = <int>[0x1B, 0x40, if (_printer.btCancelChineseMode) ...[0x1C, 0x2E]];
     if (_printer.openDrawer) {
       init.addAll([0x1B, 0x70, 0x00, 0x19, 0xFA]);
     }
-    if (useTis620 && _printer.btCodePage >= 0) {
+    if (actuallyUseTis && _printer.btCodePage >= 0) {
       init.addAll([0x1B, 0x74, _printer.btCodePage & 0xFF]);
     }
     packets.add(init);
@@ -2766,85 +2863,106 @@ class _PosHomePageState extends State<PosHomePage> {
       _addTextLine(
         packets,
         t,
-        useTis620: useTis620,
-        threePass: threePass,
+        useTis620: actuallyUseTis,
+        threePass: actuallyUseTis && threePass,
         bold: bold,
         doubleSize: big,
         center: center,
       );
     }
 
+    // Standard Shop Header (fits 58mm/32 cols and 80mm/48 cols)
     if (_printer.showStoreInfo) {
-      line(useTis620 ? _printer.storeName : _toSafeAscii(_printer.storeName), bold: true, big: true, center: true);
+      line(clean(_printer.storeName, fallback: 'ThaiPOS Cafe'), bold: true, big: true, center: true);
       if (_printer.storeAddress.isNotEmpty) {
-        line(useTis620 ? _printer.storeAddress : _toSafeAscii(_printer.storeAddress), center: true);
+        final addr = clean(_printer.storeAddress);
+        if (addr != '-') line(addr, center: true);
       }
       if (_printer.storePhone.isNotEmpty) {
-        line(useTis620 ? 'โทร: ${_printer.storePhone}' : 'Tel: ${_toSafeAscii(_printer.storePhone)}', center: true);
+        final tel = clean(_printer.storePhone);
+        if (tel != '-') line('Tel: $tel', center: true);
       }
       if (_printer.taxId.isNotEmpty) {
-        line(useTis620 ? 'เลขผู้เสียภาษี: ${_printer.taxId}' : 'Tax ID: ${_toSafeAscii(_printer.taxId)}', center: true);
+        final tax = clean(_printer.taxId);
+        if (tax != '-') line('Tax ID: $tax', center: true);
       }
-      line(sep);
+      line(isEnglishOnly ? 'RECEIPT' : 'RECEIPT / ใบเสร็จรับเงิน', bold: true, center: true);
+      line(dsep);
     }
 
+    // Order Metadata
     if (_printer.showOrderId) {
-      line(useTis620 ? 'บิล: ${order.id}' : 'Order: ${order.id}', bold: true);
+      line(twoCol('Receipt #', order.id), bold: true);
     }
     if (_printer.showDateTime) {
-      line(useTis620 ? 'วันที่: ${formatDateTime(order.createdAt)}' : 'Date: ${formatDateTime(order.createdAt)}');
+      line(twoCol('Date', formatDateTime(order.createdAt)));
     }
-    line(useTis620 ? 'ประเภท: ${order.orderTypeLabel}' : 'Type: ${order.orderType}');
+    line(twoCol('Order Type', isEnglishOnly ? _asciiOrderType(order) : '${_asciiOrderType(order)} (${order.orderTypeLabel})'));
     if (order.memberName.isNotEmpty) {
-      line(useTis620 ? 'สมาชิก: ${order.memberName} (+${order.pointsEarned} แต้ม)' : 'Member: +${order.pointsEarned} pts');
+      final mName = clean(order.memberName, fallback: 'Member');
+      line(twoCol('Member', '$mName (+${order.pointsEarned}p)'));
     }
     line(sep);
 
-    for (final it in order.items) {
-      final itemLabel = useTis620 ? '${it.name} x${it.qty}' : 'Item x${it.qty}';
-      line(twoCol(itemLabel, formatBaht(it.price * it.qty)));
+    // Items Table Header
+    line(twoCol('ITEM', 'AMT'), bold: true);
+    line(sep);
+
+    int totalQty = 0;
+    for (int idx = 0; idx < order.items.length; idx++) {
+      final it = order.items[idx];
+      totalQty += it.qty;
+      final itemName = clean(it.name, fallback: 'Item ${idx + 1}');
+      final priceStr = formatBaht(it.price * it.qty);
+      line(twoCol('${it.qty}x $itemName', priceStr));
       if (_printer.showToppings && it.toppings.isNotEmpty) {
-        line(useTis620 ? '  + ${it.toppings.join(', ')}' : '  + ${_toSafeAscii(it.toppings.join(', '))}');
+        final tops = it.toppings.map((t) => clean(t)).where((t) => t.isNotEmpty && t != '-').join(', ');
+        if (tops.isNotEmpty) line('  + $tops');
       }
       if (_printer.showItemNote && it.note.isNotEmpty) {
-        line(useTis620 ? '  * ${it.note}' : '  * ${_toSafeAscii(it.note)}');
+        final nt = clean(it.note);
+        if (nt.isNotEmpty && nt != '-') line('  * $nt');
       }
     }
 
     line(sep);
-    line(twoCol(useTis620 ? 'รวม' : 'Subtotal', formatBaht(order.subtotal)));
+    line(twoCol('Items', '$totalQty'));
+    line(twoCol('Subtotal', formatBaht(order.subtotal)));
     if (order.discount > 0) {
-      line(twoCol(useTis620 ? 'ส่วนลด' : 'Discount', '-${formatBaht(order.discount)}'));
+      line(twoCol('Discount', '-${formatBaht(order.discount)}'));
     }
     if (order.serviceCharge > 0) {
-      line(twoCol(useTis620 ? 'ค่าบริการ' : 'Service', formatBaht(order.serviceCharge)));
+      line(twoCol('Service', formatBaht(order.serviceCharge)));
     }
     if (order.vatAmount > 0) {
-      line(twoCol(useTis620 ? 'VAT' : 'VAT', formatBaht(order.vatAmount)));
+      line(twoCol('VAT', formatBaht(order.vatAmount)));
     }
-    // Double-size text is twice as wide -> use half column count when enabled
+    line(dsep);
+
+    // Double-size text is twice as wide -> use exact half column count when enabled
     final int totalCols = _printer.btBoldHeaderTotal ? (cols ~/ 2).clamp(12, cols) : cols;
-    line(twoCol(useTis620 ? 'ยอดสุทธิ' : 'TOTAL', formatBaht(order.total), colOverride: totalCols), bold: true, big: true);
+    line(twoCol('TOTAL', formatBaht(order.total), colOverride: totalCols), bold: true, big: true);
+    line(dsep);
 
     if (_printer.showPaymentDetail) {
-      line(
-        useTis620
-            ? (order.paymentMethod == 'cash' ? 'ชำระโดย: เงินสด' : 'ชำระโดย: พร้อมเพย์ / โอน')
-            : (order.paymentMethod == 'cash' ? 'Pay: CASH' : 'Pay: TRANSFER'),
-      );
+      final payLabel = order.paymentMethod == 'cash' ? 'CASH' : 'TRANSFER / QR';
+      line(twoCol('Payment', payLabel));
       if (order.paymentMethod == 'cash' && _printer.showCashChange) {
-        line(
-          twoCol(
-            useTis620 ? 'รับ ${formatBaht(order.cashReceived)}' : 'Cash ${formatBaht(order.cashReceived)}',
-            useTis620 ? 'ทอน ${formatBaht(order.change)}' : 'Change ${formatBaht(order.change)}',
-          ),
-        );
+        line(twoCol('Cash Received', formatBaht(order.cashReceived)));
+        line(twoCol('Change', formatBaht(order.change)));
       }
     }
 
-    if (_printer.showFooter && _printer.footerText.isNotEmpty) {
+    if (_printer.showFooter) {
       line(sep);
-      line(useTis620 ? _printer.footerText : _toSafeAscii(_printer.footerText), center: true);
+      final rawFooter = _printer.footerText.trim();
+      final foot = isEnglishOnly
+          ? _thaiToAscii(rawFooter, fallback: 'Thank you for your visit!')
+          : (rawFooter.isEmpty ? 'Thank you for your visit! / ขอบคุณที่ใช้บริการ' : rawFooter);
+      line(foot, center: true);
+      if (isEnglishOnly) {
+        line('Please come again', center: true);
+      }
     }
 
     final feed = _printer.btFeedLines.clamp(1, 8);
@@ -3244,16 +3362,25 @@ class _PosHomePageState extends State<PosHomePage> {
       }
       packets.add(init);
 
-      final bool is3Pass = _printer.btPrintMode == 'text_tis620_3pass';
-      _addTextLine(packets, '=== THAI DIAGNOSTIC ===', useTis620: true, bold: true, center: true);
-      _addTextLine(packets, 'Mode: ${_btModeShortLabel(_printer.btPrintMode)} | CP: ${_printer.btCodePage}', useTis620: true);
-      _addTextLine(packets, 'Cols: $cols | CRLF: ${_printer.btUseCrLf ? "ON" : "OFF"}', useTis620: true);
-      _addTextLine(packets, '1234567890' * ((cols ~/ 10) + 1), useTis620: true);
-      _addTextLine(packets, '-' * cols, useTis620: true);
-      _addTextLine(packets, 'ก ข ค ง จ ฉ ช ซ ณ ด ต', useTis620: true, threePass: is3Pass);
-      _addTextLine(packets, 'กิ กี กึ กื กุ กู ก่ ก้ ก๊ ก๋', useTis620: true, threePass: is3Pass);
-      _addTextLine(packets, 'พี่น้ำแข็งปั่น ชาเย็น ไข่มุก ฿65', useTis620: true, threePass: is3Pass);
-      _addTextLine(packets, 'ขอบคุณที่ใช้บริการครับ', useTis620: true, threePass: is3Pass);
+      final bool useTis = _printer.receiptLanguage == 'bilingual' && _printer.btPrintMode != 'text_ascii';
+      final bool is3Pass = useTis && _printer.btPrintMode == 'text_tis620_3pass';
+      final String ruler = ('1234567890' * ((cols ~/ 10) + 1)).substring(0, cols);
+      _addTextLine(packets, useTis ? '=== THAI & EN TEST ===' : '=== PRINTER COLUMN TEST ===', useTis620: useTis, bold: true, center: true);
+      _addTextLine(packets, 'Paper: ${_printer.paperWidth}mm | Cols: $cols', useTis620: useTis);
+      _addTextLine(packets, 'Mode: ${_btModeShortLabel(_printer.btPrintMode)} | Lang: ${_printer.receiptLanguage.toUpperCase()}', useTis620: useTis);
+      _addTextLine(packets, 'CRLF: ${_printer.btUseCrLf ? "ON" : "OFF"} | FS.: ${_printer.btCancelChineseMode ? "ON" : "OFF"}', useTis620: useTis);
+      _addTextLine(packets, ruler, useTis620: useTis);
+      _addTextLine(packets, '=' * cols, useTis620: useTis);
+      if (useTis) {
+        _addTextLine(packets, 'ก ข ค ง จ ฉ ช ซ ณ ด ต', useTis620: true, threePass: is3Pass);
+        _addTextLine(packets, 'กิ กี กึ กื กุ กู ก่ ก้ ก๊ ก๋', useTis620: true, threePass: is3Pass);
+        _addTextLine(packets, 'ชาเย็น ไข่มุก ฿65 / Thai Tea', useTis620: true, threePass: is3Pass);
+        _addTextLine(packets, 'ขอบคุณที่ใช้บริการครับ', useTis620: true, threePass: is3Pass);
+      } else {
+        _addTextLine(packets, '1x Americano (Iced)         65', useTis620: false);
+        _addTextLine(packets, '2x Thai Tea + Boba         130', useTis620: false);
+        _addTextLine(packets, 'Thank you for your visit!', useTis620: false, center: true);
+      }
 
       final feed = _printer.btFeedLines.clamp(2, 8);
       final tail = List<int>.filled(feed, 0x0A, growable: true);
@@ -3347,8 +3474,8 @@ class _PosHomePageState extends State<PosHomePage> {
       }
 
       final int cols = _effectiveCols();
-      final bool useTis = _printer.btPrintMode != 'text_ascii';
-      final bool is3Pass = _printer.btPrintMode == 'text_tis620_3pass';
+      final bool useTis = _printer.receiptLanguage == 'bilingual' && _printer.btPrintMode != 'text_ascii';
+      final bool is3Pass = useTis && _printer.btPrintMode == 'text_tis620_3pass';
       final packets = <List<int>>[];
       final init = <int>[0x1B, 0x40, if (_printer.btCancelChineseMode) ...[0x1C, 0x2E]];
       if (useTis && _printer.btCodePage >= 0) {
@@ -3356,24 +3483,33 @@ class _PosHomePageState extends State<PosHomePage> {
       }
       packets.add(init);
 
-      _addTextLine(packets, useTis ? '*** ใบสั่งทำ / ห้องครัว ***' : '*** KITCHEN ORDER ***',
+      _addTextLine(packets, useTis ? '*** KITCHEN / ใบครัว ***' : '*** KITCHEN ORDER ***',
           useTis620: useTis, threePass: is3Pass, bold: true, doubleSize: false, center: true);
-      _addTextLine(packets, useTis ? 'บิล: ${order.id}' : 'Order: ${order.id}',
+      _addTextLine(packets, 'Order: ${order.id}',
           useTis620: useTis, bold: true, doubleSize: true);
       _addTextLine(packets, formatDateTime(order.createdAt), useTis620: useTis);
-      _addTextLine(packets, useTis ? order.orderTypeLabel : order.orderType, useTis620: useTis, threePass: is3Pass, bold: true);
-      _addTextLine(packets, '-' * cols, useTis620: useTis);
+      _addTextLine(packets, useTis ? '${_asciiOrderType(order)} (${order.orderTypeLabel})' : _asciiOrderType(order),
+          useTis620: useTis, threePass: is3Pass, bold: true);
+      _addTextLine(packets, '=' * cols, useTis620: useTis);
 
-      for (final it in order.items) {
-        _addTextLine(packets, '${it.qty}x ${useTis ? it.name : _toSafeAscii(it.name)}',
+      for (int idx = 0; idx < order.items.length; idx++) {
+        final it = order.items[idx];
+        final name = useTis ? it.name : _thaiToAscii(it.name, fallback: 'Item ${idx + 1}');
+        _addTextLine(packets, '${it.qty}x $name',
             useTis620: useTis, threePass: is3Pass, bold: true);
         if (it.toppings.isNotEmpty) {
-          _addTextLine(packets, '   + ${useTis ? it.toppings.join(', ') : _toSafeAscii(it.toppings.join(', '))}',
-              useTis620: useTis, threePass: is3Pass);
+          final tops = useTis
+              ? it.toppings.join(', ')
+              : it.toppings.map((t) => _thaiToAscii(t)).where((t) => t.isNotEmpty && t != '-').join(', ');
+          if (tops.isNotEmpty) {
+            _addTextLine(packets, '   + $tops', useTis620: useTis, threePass: is3Pass);
+          }
         }
         if (it.note.isNotEmpty) {
-          _addTextLine(packets, '   * ${useTis ? it.note : _toSafeAscii(it.note)}',
-              useTis620: useTis, threePass: is3Pass);
+          final nt = useTis ? it.note : _thaiToAscii(it.note);
+          if (nt.isNotEmpty && nt != '-') {
+            _addTextLine(packets, '   * $nt', useTis620: useTis, threePass: is3Pass);
+          }
         }
       }
 
@@ -3409,12 +3545,12 @@ class _PosHomePageState extends State<PosHomePage> {
     }
 
     final List<List<int>> packets;
-    if (_printer.btPrintMode == 'text_tis620') {
-      packets = _buildTextReceiptPackets(order, useTis620: true, threePass: false);
-    } else if (_printer.btPrintMode == 'text_tis620_3pass') {
-      packets = _buildTextReceiptPackets(order, useTis620: true, threePass: true);
-    } else if (_printer.btPrintMode == 'text_ascii') {
+    if (_printer.btPrintMode == 'text_ascii') {
       packets = _buildTextReceiptPackets(order, useTis620: false, threePass: false);
+    } else if (_printer.btPrintMode == 'text_tis620') {
+      packets = _buildTextReceiptPackets(order, useTis620: _printer.receiptLanguage == 'bilingual', threePass: false);
+    } else if (_printer.btPrintMode == 'text_tis620_3pass') {
+      packets = _buildTextReceiptPackets(order, useTis620: _printer.receiptLanguage == 'bilingual', threePass: true);
     } else {
       packets = await _renderReceiptToEscPosBands(order);
     }
@@ -4919,6 +5055,35 @@ class _PosHomePageState extends State<PosHomePage> {
                         const SizedBox(height: 10),
                         const Divider(height: 1),
                         const SizedBox(height: 10),
+                        const Text('ภาษาใบเสร็จ (ป้องกันสระลอย)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            ChoiceChip(
+                              label: const Text('อังกฤษทั้งหมด (ไว/คม/ชัวร์สุด)'),
+                              selected: _printer.receiptLanguage == 'en',
+                              onSelected: (_) => update(() {
+                                _printer.receiptLanguage = 'en';
+                                if (_printer.btPrintMode == 'text_tis620' || _printer.btPrintMode == 'text_tis620_3pass') {
+                                  _printer.btPrintMode = 'text_ascii';
+                                }
+                              }),
+                            ),
+                            ChoiceChip(
+                              label: const Text('2 ภาษา (EN + ไทย)'),
+                              selected: _printer.receiptLanguage == 'bilingual',
+                              onSelected: (_) => update(() {
+                                _printer.receiptLanguage = 'bilingual';
+                                if (_printer.btPrintMode == 'text_ascii') {
+                                  _printer.btPrintMode = 'text_tis620_3pass';
+                                }
+                              }),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
                         const Text('โหมดการพิมพ์บลูทูธ (ลองสลับให้เข้ากับเครื่อง)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                         const SizedBox(height: 6),
                         Wrap(
@@ -4985,8 +5150,24 @@ class _PosHomePageState extends State<PosHomePage> {
                           runSpacing: 6,
                           children: [
                             ActionChip(
-                              label: const Text('ข้อความไทย (แนะนำ)'),
+                              label: const Text('อังกฤษ 58/80mm (แนะนำ)'),
                               onPressed: () => update(() {
+                                _printer.receiptLanguage = 'en';
+                                _printer.btPrintMode = 'text_ascii';
+                                _printer.btUseCrLf = true;
+                                _printer.btBoldHeaderTotal = true;
+                                _printer.btCancelChineseMode = true;
+                                _printer.btCharsPerLine = 0;
+                                _printer.btChunkSize = 128;
+                                _printer.btChunkDelayMs = 15;
+                                _printer.btBandDelayMs = 20;
+                                _printer.btRetryCount = 2;
+                              }),
+                            ),
+                            ActionChip(
+                              label: const Text('2 ภาษา (ไทย+EN)'),
+                              onPressed: () => update(() {
+                                _printer.receiptLanguage = 'bilingual';
                                 _printer.btPrintMode = 'text_tis620';
                                 _printer.btCodePage = 21;
                                 _printer.btUseCrLf = true;
@@ -5000,6 +5181,7 @@ class _PosHomePageState extends State<PosHomePage> {
                             ActionChip(
                               label: const Text('ไทย 3-Pass'),
                               onPressed: () => update(() {
+                                _printer.receiptLanguage = 'bilingual';
                                 _printer.btPrintMode = 'text_tis620_3pass';
                                 _printer.btCodePage = 21;
                                 _printer.btUseCrLf = true;
@@ -5035,7 +5217,7 @@ class _PosHomePageState extends State<PosHomePage> {
                           OutlinedButton.icon(
                             onPressed: _btBusy ? null : _printThaiDiagnosticSlip,
                             icon: const Icon(Icons.fact_check_outlined),
-                            label: const Text('พิมพ์ใบทดสอบภาษาไทย & ไม้บรรทัดคอลัมน์'),
+                            label: const Text('พิมพ์ใบทดสอบคอลัมน์ 58/80mm & ภาษา'),
                           ),
                           const SizedBox(height: 6),
                           OutlinedButton.icon(
