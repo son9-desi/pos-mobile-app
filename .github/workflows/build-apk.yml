@@ -8,6 +8,10 @@ on:
     branches: ["main", "master"]
   workflow_dispatch:
 
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -31,6 +35,11 @@ jobs:
           channel: "stable"
           cache: true
 
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
       - name: Generate Android project files if missing
         run: |
           if [ ! -d "android" ]; then
@@ -52,6 +61,7 @@ jobs:
               '    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>',
               '    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>',
               '    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"/>',
+              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',
           ]
           missing = [p for p in perms if p.strip() not in s]
           if missing:
@@ -59,6 +69,45 @@ jobs:
               s = s.replace("<application", block + "    <application", 1)
               open(m, "w", encoding="utf-8").write(s)
               print("Added permissions:", len(missing))
+          PY
+
+      - name: Enable core library desugaring
+        run: |
+          python3 - <<'PY'
+          import os
+          if os.path.exists("android/app/build.gradle.kts"):
+              p = "android/app/build.gradle.kts"
+              s = open(p, encoding="utf-8").read()
+              if "isCoreLibraryDesugaringEnabled" not in s:
+                  s = s.replace(
+                      "compileOptions {",
+                      "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
+                      1,
+                  )
+              if "desugar_jdk_libs" not in s:
+                  if "dependencies {" in s:
+                      s = s.replace(
+                          "dependencies {",
+                          'dependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")',
+                          1,
+                      )
+                  else:
+                      s += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+              open(p, "w", encoding="utf-8").write(s)
+              print("Patched build.gradle.kts for desugaring")
+          elif os.path.exists("android/app/build.gradle"):
+              p = "android/app/build.gradle"
+              s = open(p, encoding="utf-8").read()
+              if "coreLibraryDesugaringEnabled" not in s:
+                  s = s.replace(
+                      "compileOptions {",
+                      "compileOptions {\n        coreLibraryDesugaringEnabled true",
+                      1,
+                  )
+              if "desugar_jdk_libs" not in s:
+                  s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
+              open(p, "w", encoding="utf-8").write(s)
+              print("Patched build.gradle for desugaring")
           PY
 
       - name: Configure optional fixed Keystore from GitHub Secrets
