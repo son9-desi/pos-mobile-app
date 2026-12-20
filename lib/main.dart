@@ -225,13 +225,7 @@ class _PosSplashScreenState extends State<PosSplashScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: (_) => _resetIdleDimTimer(),
-      onPointerMove: (_) => _resetIdleDimTimer(),
-      child: Stack(
-        children: [
-          Scaffold(
+    return Scaffold(
       body: Container(
         width: double.infinity,
         height: double.infinity,
@@ -6081,7 +6075,13 @@ class _PosHomePageState extends State<PosHomePage> {
       _buildPrinterSettingsTab(),
     ];
 
-    return Scaffold(
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _resetIdleDimTimer(),
+      onPointerMove: (_) => _resetIdleDimTimer(),
+      child: Stack(
+        children: [
+          Scaffold(
       appBar: AppBar(
         title: Text(titles[_selectedTab]),
         actions: [
