@@ -230,7 +230,7 @@ jobs:
         with:
           name: pos-mobile-apk-v${{ steps.version.outputs.name }}
           path: build/app/outputs/flutter-apk/pos-mobile-release.apk
-          retention-days: 30
+          retention-days: 7
 
       - name: Prepare release notes
         id: notes
@@ -253,6 +253,8 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
+          repository: son9-desi/pos-mobile-releases
+          token: ${{ secrets.RELEASE_REPO_TOKEN }}
           tag_name: ${{ steps.version.outputs.tag }}
           name: ThaiPOS v${{ steps.version.outputs.name }}
           body: ${{ steps.notes.outputs.body }}
