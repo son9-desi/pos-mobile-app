@@ -350,6 +350,8 @@ class Product {
   int stock;
   final String emoji;
   final String imageBase64;
+  final bool isByWeight;
+  final String weightUnit; // 'kg' | 'ขีด' | 'g'
 
   Product({
     required this.id,
@@ -360,6 +362,8 @@ class Product {
     required this.stock,
     required this.emoji,
     this.imageBase64 = '',
+    this.isByWeight = false,
+    this.weightUnit = 'kg',
   });
 
   Map<String, dynamic> toJson() => {
@@ -371,6 +375,8 @@ class Product {
         'stock': stock,
         'emoji': emoji,
         'imageBase64': imageBase64,
+        'isByWeight': isByWeight,
+        'weightUnit': weightUnit,
       };
 
   factory Product.fromJson(Map<String, dynamic> json) => Product(
@@ -382,6 +388,8 @@ class Product {
         stock: (json['stock'] as num).toInt(),
         emoji: (json['emoji'] as String?) ?? '🛍️',
         imageBase64: (json['imageBase64'] as String?) ?? '',
+        isByWeight: (json['isByWeight'] as bool?) ?? false,
+        weightUnit: (json['weightUnit'] as String?) ?? 'kg',
       );
 }
 
@@ -1742,6 +1750,249 @@ class _PosHomePageState extends State<PosHomePage> {
       if (_cart[idx].qty <= 0) _cart.removeAt(idx);
       if (_cart.isEmpty) _discount = 0;
     });
+  }
+
+  double _weightToGrams(double val, String unit) {
+    if (unit == 'kg') return val * 1000.0;
+    if (unit == 'ขีด') return val * 100.0;
+    return val;
+  }
+
+  String _formatWeightLabel(double val, String unit) {
+    final s = val == val.roundToDouble() ? val.toInt().toString() : val.toStringAsFixed(val < 1 ? 3 : 2).replaceAll(RegExp(r'0+$'), '').replaceAll(RegExp(r'\.$'), '');
+    return '$s $unit';
+  }
+
+  void _showWeightDialog({Product? product}) {
+    final isQuick = product == null;
+    final nameCtrl = TextEditingController(text: product?.name ?? '');
+    final priceCtrl = TextEditingController(
+      text: product != null
+          ? (product.price == product.price.roundToDouble() ? product.price.toInt().toString() : product.price.toStringAsFixed(2))
+          : '',
+    );
+    String baseUnit = product?.weightUnit ?? 'kg';
+    String inputUnit = baseUnit;
+    final weightCtrl = TextEditingController();
+    final tareCtrl = TextEditingController();
+    final noteCtrl = TextEditingController();
+
+    List<double> quickWeights(String u) {
+      if (u == 'kg') return [0.25, 0.5, 1.0, 1.5, 2.0, 3.0];
+      if (u == 'ขีด') return [1.0, 2.0, 3.0, 5.0, 10.0];
+      return [100.0, 200.0, 250.0, 300.0, 500.0, 1000.0];
+    }
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final double unitPrice = double.tryParse(priceCtrl.text.trim()) ?? 0.0;
+          final double gross = double.tryParse(weightCtrl.text.trim()) ?? 0.0;
+          final double tare = double.tryParse(tareCtrl.text.trim()) ?? 0.0;
+          final double grossG = _weightToGrams(gross, inputUnit);
+          final double tareG = _weightToGrams(tare, inputUnit);
+          final double netG = (grossG - tareG).clamp(0.0, double.infinity);
+          final double baseUnitG = _weightToGrams(1.0, baseUnit);
+          final double netInBase = baseUnitG > 0 ? netG / baseUnitG : 0.0;
+          final double netInInput = _weightToGrams(1.0, inputUnit) > 0 ? netG / _weightToGrams(1.0, inputUnit) : 0.0;
+          final double totalPrice = (unitPrice * netInBase);
+          final double roundedPrice = (totalPrice * 100).round() / 100.0;
+
+          return AlertDialog(
+            title: Row(
+              children: [
+                const Icon(Icons.scale_outlined, color: Color(0xFF2563EB)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    isQuick ? 'ชั่งขายด่วน' : product.name,
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (isQuick) ...[
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(labelText: 'ชื่อสินค้า (เช่น หมูกรอบ, ทุเรียน)', isDense: true),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: priceCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            onChanged: (_) => setDialogState(() {}),
+                            decoration: InputDecoration(labelText: 'ราคา / $baseUnit (บาท)', isDense: true),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Text('หน่วยราคา:', style: TextStyle(fontSize: 12, color: Colors.black54)),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      children: ['kg', 'ขีด', 'g'].map((u) {
+                        return ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(u == 'kg' ? 'กก. (kg)' : (u == 'g' ? 'กรัม (g)' : 'ขีด (100g)')),
+                          selected: baseUnit == u,
+                          onSelected: (_) => setDialogState(() {
+                            baseUnit = u;
+                            inputUnit = u;
+                          }),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 8),
+                  ] else ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEFF6FF),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        'ราคาตั้งต้น: ${formatBaht(product.price)} / $baseUnit',
+                        style: const TextStyle(fontWeight: FontWeight.w600, color: Color(0xFF2563EB)),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  const Text('หน่วยที่กรอกน้ำหนัก:', style: TextStyle(fontSize: 12, color: Colors.black54)),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    children: ['kg', 'ขีด', 'g'].map((u) {
+                      return ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(u == 'kg' ? 'กก. (kg)' : (u == 'g' ? 'กรัม (g)' : 'ขีด (100g)')),
+                        selected: inputUnit == u,
+                        onSelected: (_) => setDialogState(() => inputUnit = u),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: weightCtrl,
+                    autofocus: !isQuick,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setDialogState(() {}),
+                    decoration: InputDecoration(
+                      labelText: 'น้ำหนักที่ชั่งได้ ($inputUnit)',
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: quickWeights(inputUnit).map((w) {
+                      final lbl = w == w.roundToDouble() ? w.toInt().toString() : w.toString();
+                      return ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text('$lbl $inputUnit', style: const TextStyle(fontSize: 12)),
+                        onPressed: () => setDialogState(() => weightCtrl.text = lbl),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: tareCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setDialogState(() {}),
+                    decoration: InputDecoration(
+                      labelText: 'หักน้ำหนักถุง/ภาชนะ ($inputUnit) — ไม่บังคับ',
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: noteCtrl,
+                    decoration: const InputDecoration(labelText: 'หมายเหตุ (ไม่บังคับ)', isDense: true),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFDBEAFE),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'น้ำหนักสุทธิ: ${_formatWeightLabel(netInInput, inputUnit)} (${netG.toStringAsFixed(0)} g)',
+                          style: const TextStyle(fontSize: 12.5, color: Color(0xFF1E3A8A)),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'เป็นเงิน: ${formatBaht(roundedPrice)}',
+                          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Color(0xFF2563EB)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialogCtx), child: const Text('ยกเลิก')),
+              FilledButton.icon(
+                onPressed: () {
+                  final itemName = isQuick
+                      ? (nameCtrl.text.trim().isEmpty ? 'สินค้าชั่งขาย' : nameCtrl.text.trim())
+                      : product.name;
+                  if (unitPrice <= 0 || netG <= 0 || roundedPrice <= 0) {
+                    _toast('กรุณากรอกราคาและน้ำหนักให้มากกว่า 0');
+                    return;
+                  }
+                  final wLabel = _formatWeightLabel(netInInput, inputUnit);
+                  final double lineCost = isQuick ? 0.0 : (product.cost * netInBase);
+                  final weightedProduct = Product(
+                    id: product?.id ?? 'w_${DateTime.now().millisecondsSinceEpoch}',
+                    name: '$itemName ($wLabel)',
+                    category: product?.category ?? 'ชั่งขาย',
+                    price: roundedPrice,
+                    cost: (lineCost * 100).round() / 100.0,
+                    stock: product?.stock ?? 999,
+                    emoji: product?.emoji ?? '⚖️',
+                    imageBase64: product?.imageBase64 ?? '',
+                    isByWeight: true,
+                    weightUnit: baseUnit,
+                  );
+                  final noteText = tare > 0
+                      ? 'ชั่ง $wLabel (หักภาชนะ ${_formatWeightLabel(tare, inputUnit)})${noteCtrl.text.trim().isNotEmpty ? ' • ${noteCtrl.text.trim()}' : ''}'
+                      : noteCtrl.text.trim();
+                  setState(() {
+                    _cart.add(CartItem(
+                      lineId: 'wline_${DateTime.now().microsecondsSinceEpoch}',
+                      product: weightedProduct,
+                      qty: 1,
+                      note: noteText,
+                    ));
+                  });
+                  Navigator.pop(dialogCtx);
+                  _toast('เพิ่ม $itemName ($wLabel) = ${formatBaht(roundedPrice)}');
+                },
+                icon: const Icon(Icons.add_shopping_cart, size: 18),
+                label: const Text('เพิ่มลงบิล'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   // ===== Customize Product (Toppings + Note + Qty) =====
@@ -4376,6 +4627,8 @@ class _PosHomePageState extends State<PosHomePage> {
     final stockCtrl = TextEditingController(text: existing != null ? existing.stock.toString() : '20');
     final emojiCtrl = TextEditingController(text: existing?.emoji ?? '☕');
     String imgBase64 = existing?.imageBase64 ?? '';
+    bool isByWeight = existing?.isByWeight ?? false;
+    String weightUnit = existing?.weightUnit ?? 'kg';
 
     showDialog<void>(
       context: context,
@@ -4448,7 +4701,35 @@ class _PosHomePageState extends State<PosHomePage> {
                   const SizedBox(height: 8),
                   TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'ชื่อสินค้า')),
                   TextField(controller: catCtrl, decoration: const InputDecoration(labelText: 'หมวดหมู่')),
-                  TextField(controller: priceCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'ราคาขาย (บาท)')),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('คิดราคาตามน้ำหนัก (ชั่งขาย)'),
+                    value: isByWeight,
+                    onChanged: (v) => setDialogState(() => isByWeight = v),
+                  ),
+                  if (isByWeight)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Wrap(
+                        spacing: 6,
+                        children: ['kg', 'ขีด', 'g'].map((u) {
+                          return ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(u == 'kg' ? 'กก. (kg)' : (u == 'g' ? 'กรัม (g)' : 'ขีด (100g)')),
+                            selected: weightUnit == u,
+                            onSelected: (_) => setDialogState(() => weightUnit = u),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  TextField(
+                    controller: priceCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: isByWeight ? 'ราคาขาย / $weightUnit (บาท)' : 'ราคาขาย (บาท)',
+                    ),
+                  ),
                   TextField(controller: costCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'ต้นทุน (บาท)')),
                   TextField(controller: stockCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'สต็อก')),
                   TextField(controller: emojiCtrl, decoration: const InputDecoration(labelText: 'Emoji สำรอง (กรณีไม่มีรูป)')),
@@ -4472,6 +4753,8 @@ class _PosHomePageState extends State<PosHomePage> {
                     stock: int.tryParse(stockCtrl.text) ?? 0,
                     emoji: emojiCtrl.text.trim().isEmpty ? '🛍️' : emojiCtrl.text.trim(),
                     imageBase64: imgBase64,
+                    isByWeight: isByWeight,
+                    weightUnit: weightUnit,
                   );
 
                   setState(() {
@@ -4632,6 +4915,13 @@ class _PosHomePageState extends State<PosHomePage> {
                 label: Text(_selectedMember != null ? '${_selectedMember!.name} (${_selectedMember!.points})' : 'สมาชิก', style: const TextStyle(fontSize: 12)),
                 onPressed: () => _showMemberPickerDialog(forCheckout: true),
               ),
+              const SizedBox(width: 6),
+              ActionChip(
+                visualDensity: VisualDensity.compact,
+                avatar: const Icon(Icons.scale_outlined, size: 16, color: Color(0xFF2563EB)),
+                label: const Text('ชั่งขายด่วน', style: TextStyle(fontSize: 12, color: Color(0xFF2563EB), fontWeight: FontWeight.w600)),
+                onPressed: () => _showWeightDialog(),
+              ),
             ],
           ),
         ),
@@ -4666,7 +4956,7 @@ class _PosHomePageState extends State<PosHomePage> {
               final p = items[i];
               final inCart = _cart.where((c) => c.product.id == p.id).fold(0, (s, c) => s + c.qty);
               return InkWell(
-                onTap: () => _showProductCustomizeSheet(p),
+                onTap: () => p.isByWeight ? _showWeightDialog(product: p) : _showProductCustomizeSheet(p),
                 borderRadius: BorderRadius.circular(16),
                 child: Ink(
                   decoration: BoxDecoration(
@@ -4710,8 +5000,8 @@ class _PosHomePageState extends State<PosHomePage> {
                                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
                                     Text(
-                                      formatBaht(p.price),
-                                      style: const TextStyle(color: Color(0xFF2563EB), fontWeight: FontWeight.bold, fontSize: 15),
+                                      p.isByWeight ? '${formatBaht(p.price)}/${p.weightUnit}' : formatBaht(p.price),
+                                      style: const TextStyle(color: Color(0xFF2563EB), fontWeight: FontWeight.bold, fontSize: 14),
                                     ),
                                     Text('เหลือ ${p.stock}', style: const TextStyle(fontSize: 11, color: Colors.black45)),
                                   ],
